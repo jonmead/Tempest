@@ -85,11 +85,11 @@ const cards = data.map(({name, colors}) => {
   return {name, colors, display};
 });
 
-function shadowColor(hex) {
+function shadowColor(hex, strength) {
   const bg = [1, 3, 5].map(i => parseInt(hex.slice(i, i+2), 16));
   const deep = bg[0]*3 + bg[1]*6 + bg[2] < 240;
   const shade = deep ? [100, 100, 116] : [0, 0, 0];
-  return 'rgb(' + bg.map((value, i) => Math.round((3*value + shade[i])/4)).join(',') + ')';
+  return 'rgb(' + bg.map((value, i) => Math.round(value + (shade[i]-value)*strength)).join(',') + ')';
 }
 
 function render({name, colors, display}) {
@@ -143,18 +143,18 @@ function render({name, colors, display}) {
   }
 
   const n = Number(count);
-  const shadow = shadowColor(colors.menu);
-  const top = 18;
-  const cardLeft = 8;
-  const cardWidth = 142;
-  const step = Math.floor(110/n);
+  const shadow = shadowColor(colors.menu, 0.25);
+  const softEdge = shadowColor(colors.menu, 0.0625);
+  const cardLeft = 3;
+  const cardWidth = 152;
   for (let i=0; i<n; i++) {
-    const y = top + step*i;
-    const h = step-5;
+    const y = 16 + Math.floor(112*i/n) + (i===0 ? 3 : 0);
+    const h = 16 + Math.floor(112*(i+1)/n) - 5 - y;
     const [, channel, frequency, metadata] = channels[i];
     const bg = i===0?colors.selected:colors.background;
     const fg = i===0?colors.selectedInk:colors.ink;
-    rect(cardLeft+2,y+2,cardWidth,h,shadow);
+    rect(cardLeft+2,y+2,cardWidth,h,softEdge);
+    rect(cardLeft+1,y+1,cardWidth,h,shadow);
     rect(cardLeft,y,cardWidth,h,bg);
     if (minimal) line(channel,79,y+h/2,n===3?12:17,fg,'center',700);
     else {

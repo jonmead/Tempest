@@ -11,6 +11,21 @@
   .global custom_font_glue
   .thumb_func
 custom_font_glue:
+#ifdef TEMPEST_VERDANA
+  b.w custom_verdana_draw
+
+  .global custom_verdana_face_glue
+  .thumb_func
+custom_verdana_face_glue:
+  push {r1, r2, r3, lr}
+  bl custom_verdana_face
+  pop.w {r1, r2, r3, lr}
+  push {r4, r5, r6, lr}  @ replay GUI_SetFont's original entry
+  mov r4, r0
+  ldr ip, =0x42be5
+  bx ip
+  .ltorg
+#else
   push {r0, r1, r2, r3, r4, lr}
   ldr r0, [sp, #40]      @ original stack argument at sp+16: glyph bitmap
   bl custom_font_bitmap
@@ -19,6 +34,7 @@ custom_font_glue:
   ldr ip, =0x45745
   bx ip
   .ltorg
+#endif
 
 #endif
   .global custom_scan_status_glue

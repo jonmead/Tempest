@@ -33,6 +33,8 @@ if 'custom_systick_glue' in SYM:
     NEW9+=(0x403c,0x34aa6,0x34ac4,0x34af0,0x34afe,0x34b1c,0x3966e,0x1c1d0,0x45208,0x485ce,0x67bdc)
 if 'custom_font_glue' in SYM:
     NEW9+=(0x401ba,0x401f0,0x402fc)
+if 'custom_verdana_face_glue' in SYM:
+    NEW9+=(0x42be0,)
 OLD=(0x101e6,0xad52,0xb3f8,0x14aec,0x38840,0x38a4c,0x3b862,0xfdb8,0x1001e,0xfc88,0x39ab8,0x15e8d)
 print('   code sites:',[hex(s) for s,n in code_sites])
 check('only the 11 scope patch sites + version string + the 13 build-9 sites (green panel, Radio Setting item 15, Key Function Select, side key) + D003 PTT + Key Function item 4 + D006 key-lock + D008 3-VFO create sites changed outside the two-VFO dialog template',
@@ -879,8 +881,9 @@ check('P003: channel list VFO row names come from vfo_name (bl at 0x16e10), not 
 if 'custom_systick_glue' in SYM:
     print('--- Custom theme ---')
     has_font='custom_font_glue' in SYM
-    native_font=has_font and struct.unpack('<I',rd(0x7b204,4))[0]<=16
-    verdana=native_font and len(img)>0x7b800-B and rd(0x7b800,4)==b'CFT1'
+    verdana='custom_verdana_draw' in SYM
+    digits_bank=0x7b300 if verdana else 0x7b200
+    native_font=has_font and struct.unpack('<I',rd(digits_bank+4,4))[0]<=16
 
     def theme_settings(span_byte, custom_byte, scan_byte=0xff):
         EE[0xfc]=span_byte
@@ -896,8 +899,7 @@ if 'custom_systick_glue' in SYM:
           rd(S,4)==struct.pack('<I',0x5043000c) and r('R0')==0xffffffff)
 
     if has_font:
-        bank=0x7b200
-        first,last,alternate=struct.unpack('<III',rd(bank+8,12))
+        first,last,alternate=struct.unpack('<III',rd(digits_bank+8,12))
         offset=0
         glyph=first+offset
         bitmap_size=40 if native_font else 8
@@ -914,21 +916,72 @@ if 'custom_systick_glue' in SYM:
                   all(bitmap_ptr(0x60,0xc3,a)==a for a in (0x67c1c,0x6bc48,0x6be00,0x6dcdc)))
         if verdana:
             theme_settings(0x60,0xc3,0x82)
-            v_first,v_last,v_alt=struct.unpack('<III',rd(0x7b800+8,12))
+            v_first,v_last,v_alt=struct.unpack('<III',rd(0x7b900+8,12))
             call(SYM['custom_font_bitmap'],v_first)
             check('Verdana has an independent bitmap bank and still uses Stock for 8 px labels',r('R0')==v_alt)
             call(SYM['custom_font_bitmap'],0x67c1c)
             check('8 px renderer retains Stock spacing and glyphs with Verdana enabled',r('R0')==0x67c1c)
+            call(SYM['custom_verdana_face'],0x69558)
+            check('Verdana soft keys select the proportional menu face',r('R0')==0x6b020)
+            theme_settings(0x60,0xc7,0x82)
+            call(SYM['custom_verdana_face'],0x69558)
+            check('Stock font retains the original soft-key face',r('R0')==0x69558)
         theme_settings(0x60,0xc3)
         draws=[]
         def draw_bitmap(uc,a,size,user):
-            draws.append(([r(f'R{i}') for i in range(4)], r('SP'), struct.unpack('<6I',rd(r('SP'),24))))
+            args=struct.unpack('<6I',rd(r('SP'),24))
+            bitmap=rd(args[4],r('R3')*args[3]) if verdana and args[3]<=2 else b''
+            draws.append(([r(f'R{i}') for i in range(4)],args,bitmap))
             ret(uc,0)
         h=mu.hook_add(UC_HOOK_CODE,draw_bitmap,begin=0x45744,end=0x45744)
         mu.mem_write(SP0,struct.pack('<6I',5,6,7,8,glyph,10))
         call(SYM['custom_font_glue'],1,2,3,4)
         check('font hook forwards registers and stack to emWin, substituting only the glyph pointer',
-              draws==[([1,2,3,4], SP0, (5,6,7,8,alternate+offset,10))])
+              len(draws)==1 and draws[0][:2]==([1,2,3,4],(5,6,7,8,alternate+offset,10)) and r('SP')==SP0)
+        if verdana:
+            font_map=struct.unpack('<I',rd(0x6b020+28,4))[0]
+            first_char,_,glyph_table=struct.unpack('<HHI',rd(font_map,8))
+            w,_,stride,_,menu_glyph=struct.unpack('<4BI',rd(glyph_table+8*(ord('S')-first_char),8))
+            magic,aa_first,aa_end=struct.unpack('<III',rd(0x7f000,12))
+            assert magic==0x31414656 and aa_first<=menu_glyph<aa_end
+            coverage=rd(0x7f00c+2*(menu_glyph-aa_first),32*stride)
+            ctx=0x2000f000
+            ctx_ptr=0x1fffabcc
+            old_ctx=rd(ctx_ptr,4)
+            mu.mem_write(ctx_ptr,struct.pack('<I',ctx))
+            mu.mem_write(ctx+0x10,bytes([2]))
+            mu.mem_write(ctx+0x30,struct.pack('<I',0xffd0e0f0))
+            theme_settings(0x60,0xc3,0x82)
+            edges=[]
+            def alpha_pixel(uc,a,size,user):
+                edges.append((r('R0'),r('R1'),r('R2'),r('R3')))
+                ret(uc,0)
+            alpha=mu.hook_add(UC_HOOK_CODE,alpha_pixel,begin=0x447f8,end=0x447f8)
+            solid=bytearray(16*stride)
+            expected=[]
+            for row in range(16):
+                for col in range(w):
+                    channel=(coverage[2*row*stride+col//4]>>(6-2*(col%4)))&3
+                    if channel==3:
+                        solid[row*stride+col//8]|=0x80>>(col%8)
+                    elif channel:
+                        expected.append((2+col,3+row,85*channel,0xd0e0f0))
+            args=(1,1,1,stride,menu_glyph,0x20005000)
+            draws.clear()
+            mu.mem_write(SP0,struct.pack('<6I',*args))
+            call(SYM['custom_font_glue'],2,3,w,16)
+            check('Verdana menu glyph paints solid stems and both grayscale edge levels',
+                  len(draws)==1 and draws[0][0]==[2,3,w,16] and draws[0][1][-1]==args[-1] and
+                  draws[0][2]==solid and edges==expected and {p[2] for p in edges}=={85,170} and r('SP')==SP0)
+            edges.clear()
+            draws.clear()
+            mu.mem_write(ctx+0x10,bytes([1]))
+            mu.mem_write(SP0,struct.pack('<6I',*args))
+            call(SYM['custom_font_glue'],2,3,w,16)
+            check('Verdana XOR text still uses the normal one-bit path',
+                  not edges and len(draws)==1 and draws[0][1][4]!=menu_glyph and bool(draws[0][2]))
+            mu.hook_del(alpha)
+            mu.mem_write(ctx_ptr,old_ctx)
         mu.hook_del(h)
     else:
         check('Custom uses the stock renderer and stock bitmap range',
@@ -1231,14 +1284,14 @@ if 'custom_systick_glue' in SYM:
         theme_settings(0x60,0xc8)
         compact=panel_geometry(address,count)
         check(f'{count} VFO layout reclaims the RX strip and leaves a gap between inset cards',
-              normal[0][1]==17 and compact[0][1]==1 and sum(compact[-1][1::2])==sum(normal[-1][1::2]) and
-              all(x==8 and w==142 for layout in (normal,compact) for x,_,w,_ in layout) and
-              all(y+h+2<=next_y for (_,y,_,h),(_,next_y,_,_) in zip(compact,compact[1:])))
+              normal[0][1]==19 and compact[0][1]==3 and sum(compact[-1][1::2])==sum(normal[-1][1::2]) and
+              all(x==3 and w==152 for layout in (normal,compact) for x,_,w,_ in layout) and
+              all(y+h+5==next_y for (_,y,_,h),(_,next_y,_,_) in zip(compact,compact[1:])))
         tpl=r('R0')
         widgets=[struct.unpack('<hhhh',rd(tpl+(3+13*slot+k)*28+10,8))
                  for slot in range(count) for k in range(12)]
-        check(f'{count} VFO layout keeps visible widgets within the narrower cards',
-              all(8<x and w>0 and x+w<=148 for x,_,w,_ in widgets if x<160))
+        check(f'{count} VFO layout keeps visible widgets inside the card margins',
+              all(3<x and w>0 and x+w<=153 for x,_,w,_ in widgets if x<160))
         check(f'{count} VFO main screen parks its soft keys while User hides them',
               all(struct.unpack('<h',rd(r('R0')+(5+13*count-3+i)*28+12,2))[0]>112 for i in range(3)))
 

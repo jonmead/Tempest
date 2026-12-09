@@ -79,6 +79,9 @@ put(0x15aa2,asm('cmp r7, #0xe',0x15aa2),asm(f'cmp r7, #{rs_count}',0x15aa2))
 if 'custom_font_glue' in SYM:
     for addr in (0x401ba, 0x401f0, 0x402fc):
         put(addr, asm('bl #0x45744', addr), asm(f'bl #{SYM["custom_font_glue"]}', addr))
+if 'custom_verdana_face_glue' in SYM:
+    put(0x42be0, asm('push {r4, r5, r6, lr}; mov r4, r0', 0x42be0),
+        asm(f'b.w #{SYM["custom_verdana_face_glue"]}', 0x42be0))
 if 'custom_systick_glue' in SYM:
     for addr in (0x34aa6, 0x34ac4, 0x34af0, 0x34afe):
         put(addr, asm('bl #0x34a7c', addr), asm(f'bl #{SYM["custom_scan_pa9"]}', addr))

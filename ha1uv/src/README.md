@@ -82,9 +82,9 @@ TEMPEST_CUSTOM_THEME=1 TEMPEST_CUSTOM_FONT=native-digits \
 ```
 
 For the private Verdana comparison, set `TEMPEST_CUSTOM_FONT=verdana:/path/to/verdana.ttf`
-using your locally installed font. This adds hinted 1-bit Verdana glyphs that
-fit the existing cells. Unchanged glyphs come from Stock. **Font** cycles Stock,
-Radio digits, and, when supplied, Verdana. The normal release build still
+using your locally installed font. The 16-pixel menu text and soft keys use
+Verdana with grayscale edge blending. The other supported sizes use fitted,
+hinted 1-bit glyphs. **Font** cycles Stock, Radio digits, and, when supplied, Verdana. The normal release build still
 verifies the upstream P003U hash.
 
 Under **Radio Setting → Theme**, choose **User** and open the indented

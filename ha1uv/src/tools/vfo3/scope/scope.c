@@ -433,11 +433,14 @@ void custom_systick(void){
   }
 }
 #ifdef TEMPEST_FONT_BANK
-#ifdef TEMPEST_NATIVE_DIGITS
-#define CUSTOM_FONT_BANK ((const u32*)0x7b200u)
-#define CUSTOM_FONT_MAX_RANGES 16u
+#ifdef TEMPEST_VERDANA
+#define CUSTOM_FONT_BANK ((const u32*)0x7b300u)
 #else
 #define CUSTOM_FONT_BANK ((const u32*)0x7b200u)
+#endif
+#ifdef TEMPEST_NATIVE_DIGITS
+#define CUSTOM_FONT_MAX_RANGES 16u
+#else
 #define CUSTOM_FONT_MAX_RANGES 48u
 #endif
 #define CUSTOM_FONT_MAGIC 0x31544643u  /* CFT1 */
@@ -446,7 +449,7 @@ const void *custom_font_bitmap(const void *bitmap){
   if (!custom_active() || (S->custom_options&CUSTOM_STOCK_FONT) || addr<0x67c14 || addr>=0x70730) return bitmap;
   const u32 *bank=CUSTOM_FONT_BANK;
 #ifdef TEMPEST_VERDANA
-  if (S->custom_verdana) bank=(const u32*)0x7b800u;
+  if (S->custom_verdana) bank=(const u32*)0x7b900u;
 #endif
   if (bank[0]!=CUSTOM_FONT_MAGIC) return bitmap;
   u32 n=bank[1];
@@ -457,6 +460,51 @@ const void *custom_font_bitmap(const void *bitmap){
   }
   return bitmap;
 }
+#ifdef TEMPEST_VERDANA
+#define VERDANA_AA ((const u32*)0x7f000u)
+#define GUI_CONTEXT (*(const u8*volatile*)0x1fffabccu)
+#define STOCK_DRAW_GLYPH FN(0x45744,void(*)(int,int,int,int,int,int,int,int,const u8*,const void*))
+#define STOCK_ALPHA_PIXEL FN(0x447f8,void(*)(int,int,u32,u32))
+const void *custom_verdana_face(const void *face){
+  if (face==(const void*)0x69558 && custom_active() && S->custom_verdana &&
+      !(S->custom_options&CUSTOM_STOCK_FONT)) return FONT16;
+  return face;
+}
+void custom_verdana_draw(int x,int y,int w,int h,int mx,int my,int bits,int stride,
+                         const u8 *bitmap,const void *translation){
+  const u8 *glyph=custom_font_bitmap(bitmap);
+  const u8 *gui=GUI_CONTEXT;
+  u32 addr=(u32)bitmap;
+  if (glyph==bitmap || !S->custom_verdana || !gui || (gui[0x10]&5u) || *(volatile u32*)0x1fffac2cu ||
+      mx!=1 || my!=1 || bits!=1 || w<=0 || w>16 || h!=16 || stride!=(w+7)/8 ||
+      VERDANA_AA[0]!=0x31414656u || addr<VERDANA_AA[1] || addr+16u*stride>VERDANA_AA[2]){
+    STOCK_DRAW_GLYPH(x,y,w,h,mx,my,bits,stride,glyph,translation);
+    return;
+  }
+  const u8 *coverage=(const u8*)(VERDANA_AA+3)+2*(addr-VERDANA_AA[1]);
+  u8 solid[32];
+  for (int row=0;row<h;row++){
+    u32 bits=0;
+    for (int col=0;col<w;col++){
+      u8 pair=coverage[2*row*stride+col/4];
+      u8 opacity=(pair>>(6-2*(col&3)))&3u;
+      if (opacity==3) bits|=0x8000u>>col;
+    }
+    solid[row*stride]=(u8)(bits>>8);
+    if (stride==2) solid[row*stride+1]=(u8)bits;
+  }
+  STOCK_DRAW_GLYPH(x,y,w,h,mx,my,bits,stride,solid,translation);
+  /* The stock compositor clips and blends against the actual destination,
+     including selected rows and transparent text on custom backgrounds. */
+  u32 fg=*(const u32*)(gui+0x30)&0xffffffu;
+  for (int row=0;row<h;row++)
+    for (int col=0;col<w;col++){
+      u8 pair=coverage[2*row*stride+col/4];
+      u8 opacity=(pair>>(6-2*(col&3)))&3u;
+      if (opacity==1 || opacity==2) STOCK_ALPHA_PIXEL(x+col,y+row,opacity*85u,fg);
+    }
+}
+#endif
 #endif
 #else
 #define theme_palette() (S->theme)
@@ -1602,7 +1650,8 @@ __attribute__((minsize)) static const u8 *sk_hide_tpl(const u8 *tpl,int n){
    1-px frame side falls off screen; the top and bottom lines stay (card joins, list/soft-key line). */
 #define LB_CREATE 0x46a81u
 #ifdef TEMPEST_CUSTOM_THEME
-enum { VFO_CARD_LEFT=8, VFO_CARD_WIDTH=142, VFO_CARD_SHADOW=2 };
+enum { VFO_CARD_GAP=3, VFO_CARD_SHADOW=2,
+       VFO_CARD_WIDTH=160-2*VFO_CARD_GAP-VFO_CARD_SHADOW };
 static const u8 *custom_vfo_cards(const u8 *tpl,int n){
   int compact=custom_meter_hidden(), minimal=custom_minimal(), cards=floating_cards();
   if ((!compact && !minimal && !cards) || (n!=18 && n!=31 && n!=44)) return tpl;
@@ -1635,13 +1684,22 @@ static const u8 *custom_vfo_cards(const u8 *tpl,int n){
       }
     }
     if (cards){
-      card[0]=VFO_CARD_LEFT; card[2]=VFO_CARD_WIDTH; card[1]++; card[3]-=4;
-      const int right=VFO_CARD_LEFT+VFO_CARD_WIDTH-2;
+      /* The stock multi-VFO templates can overlap by one frame pixel. */
+      if (c+1<count){
+        int next_top=card[13*14+1]-(compact? 16*(count-c-1)/count : 0);
+        if (card[1]+card[3]>next_top) card[3]=(s16)(next_top-card[1]);
+      }
+      int inset=c==0? VFO_CARD_GAP : 0;
+      card[0]=VFO_CARD_GAP; card[2]=VFO_CARD_WIDTH;
+      card[1]+=(s16)inset;
+      card[3]-=(s16)(inset+VFO_CARD_GAP+VFO_CARD_SHADOW);
+      const int right=VFO_CARD_GAP+VFO_CARD_WIDTH-2;
       for (int k=1;k<13;k++){
         s16 *r=card+14*k;
         if (r[0]>=160) continue;
+        if (r[3]>card[3]) r[3]=card[3];
         int x=r[0], y=r[1], bottom=card[1]+card[3]-r[3];
-        r[0]=(s16)(x+(x<80? VFO_CARD_LEFT+1 : -VFO_CARD_LEFT));
+        r[0]=(s16)(x+(x<80? VFO_CARD_GAP+1 : -VFO_CARD_GAP));
         if (r[0]+r[2]>right) r[2]=(s16)(right-r[0]);
         r[1]=(s16)(minimal && k==5? card[1]+(card[3]-r[3])/2 :
                    y<card[1]? card[1] : y>bottom? bottom : y);
@@ -1721,9 +1779,11 @@ static void paint_card_backdrop(void){
   u32 shadow=mix(canvas,lum(canvas)<240? 0xFF646474u : C_FG);
   for (u8 i=0;i<S->layout && i<3;i++){
     u32 h=WM_GetDlgItem(S->hdlg,0x85b+i);
-    if (!h || !win_rect(h,card) || card[0]-root[0]!=VFO_CARD_LEFT) continue;
-    fill(TRAW(shadow),card[0]-root[0]+VFO_CARD_SHADOW,card[1]-root[1]+VFO_CARD_SHADOW,
-         card[2]-root[0]+VFO_CARD_SHADOW,card[3]-root[1]+VFO_CARD_SHADOW);
+    if (!h || !win_rect(h,card) || card[0]-root[0]!=VFO_CARD_GAP) continue;
+    int x0=card[0]-root[0], y0=card[1]-root[1], x1=card[2]-root[0], y1=card[3]-root[1];
+    fill(TRAW(mix(canvas,shadow)),x0+VFO_CARD_SHADOW,y0+VFO_CARD_SHADOW,
+         x1+VFO_CARD_SHADOW,y1+VFO_CARD_SHADOW);
+    fill(TRAW(shadow),x0+1,y0+1,x1+1,y1+1);
   }
 }
 #endif

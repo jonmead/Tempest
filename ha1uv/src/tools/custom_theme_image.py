@@ -14,7 +14,9 @@ from hinted_verdana import verdana_digits_and_labels
 BANK_ADDRESS = 0x7B200
 MAX_FONT_RANGES = 48
 NATIVE_BANK_ADDRESS = 0x7B200
-VERDANA_BANK_ADDRESS = 0x7B800
+VERDANA_DIGITS_ADDRESS = 0x7B300
+VERDANA_BANK_ADDRESS = 0x7B900
+VERDANA_AA_ADDRESS = 0x7F000
 BANK_MAGIC = 0x31544643
 FLASH_END = 0x80000
 
@@ -66,10 +68,15 @@ def append_bank(stock, firmware, font_path):
     kind,path=font_path.split(':',1) if font_path.startswith('verdana:') else (font_path,None)
     if kind in ('native-digits','verdana'):
         updated,changed,spans=native_digits(stock)
-        firmware=pack_bank(firmware,NATIVE_BANK_ADDRESS,updated,spans)
+        address=VERDANA_DIGITS_ADDRESS if kind=='verdana' else NATIVE_BANK_ADDRESS
+        firmware=pack_bank(firmware,address,updated,spans)
         if kind=='verdana':
-            updated,n,spans=verdana_digits_and_labels(stock,path)
+            updated,n,spans,aa=verdana_digits_and_labels(stock,path)
             firmware=pack_bank(firmware,VERDANA_BANK_ADDRESS,updated,spans)
+            aa_offset=VERDANA_AA_ADDRESS-FLASH_BASE
+            if len(firmware)>aa_offset or VERDANA_AA_ADDRESS+len(aa)>FLASH_END:
+                raise ValueError('The Verdana antialiasing bank does not fit in flash')
+            firmware=firmware.ljust(aa_offset,b'\xff')+aa
             changed+=n
         return firmware,changed
     updated,changed=replace_fonts(stock,Path(font_path))
