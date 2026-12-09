@@ -95,7 +95,8 @@ mu.hook_add(UC_HOOK_CODE,h_bkr,begin=0x9716,end=0x9716)
 mu.hook_add(UC_HOOK_CODE,h_sf,begin=0x9fda,end=0x9fda)
 for a,n in ((0x42ba6,'color'),(0x42be0,'font'),(0x42cd4,'tmode'),(0x41ae8,'fill'),(0x411c8,'text'),
             (0x48f98,'create'),(0x2b670,'popup'),(0x493cc,'dlgitem'),(0x406f0,'lock'),(0x4079c,'unlock'),(0x498c0,'inval'),(0x49108,'defproc'),(0x146e4,'maindlg'),(0x4a15c,'delete')):
-    mu.hook_add(UC_HOOK_CODE,h_gui(n),begin=a,end=a)
+    hook=mu.hook_add(UC_HOOK_CODE,h_gui(n),begin=a,end=a)
+    if n=='color': color_hook=hook
 STOP=0x7fff0
 SP0=0x2001a000
 def call(fn,*args,regs=None):
@@ -1106,33 +1107,39 @@ if 'custom_systick_glue' in SYM:
     call(SYM['th_map'],0xff1e3c8c,1)
     check('reloading EEPROM retains User as the active palette and restores its swatches',r('R0')&0xf8fcf8==0x00b0e8)
 
-    # Verify the parent fill and the color conversions inside the stock
-    # battery drawing path. The stock callback itself owns the state changes.
+    # Exercise the original battery painter across empty to full while
+    # intercepting its final emWin calls.
     status=0x791
-    status_calls=[]
-    def stock_status(uc,a,size,user):
-        if struct.unpack('<I',rd(r('R0'),4))[0]==0x0f:
-            ret_addr=r('LR')&~1
-            original=uc.hook_add(UC_HOOK_CODE,status_return,begin=ret_addr,end=ret_addr)
-            status_calls.append(original)
-            uc.reg_write(UC_ARM_REG_R0,0xff0000ff)
-            uc.reg_write(UC_ARM_REG_R1,0)
-            uc.reg_write(UC_ARM_REG_PC,SYM['th_map']|1)
-        else:
-            ret(uc,0)
-    status_values=[]
-    def status_return(uc,a,size,user):
-        status_values.append(r('R0'))
-    hook=mu.hook_add(UC_HOOK_CODE,stock_status,begin=0x1beaa,end=0x1beaa)
-    mu.mem_write(msg,struct.pack('<iIII',0x1d,status,0,0))
-    call(SYM['custom_status_cb'],msg)
-    fills,_,inside=paint(SYM['custom_status_cb'],status,160,16)
-    check('black status background fills the full strip and stock battery ink is converted to white',
-          inside and [0,0,159,15] in fills and status_values and status_values[-1]&0xf8fcf8==0xf8fcf8 and
-          any(g[0]=='color' and (g[1][0]&0xfff8fcf8)==0xfd000000 for g in gui))
-    for h in status_calls:
-        mu.hook_del(h)
-    mu.hook_del(hook)
+    battery_ctx,battery=0x20007500,0x20007510
+    status_data=0x1fff9c44
+    saved_status=rd(status_data+0x10,4)
+    mu.mem_write(status_data+0x10,struct.pack('<I',battery_ctx))
+    mu.mem_write(battery_ctx+4,struct.pack('<I',battery))
+    mu.mem_write(battery+0x1a,bytes(1))
+    mapped=[]
+    def map_status_ink(uc,a,size,user):
+        uc.reg_write(UC_ARM_REG_R1,0)
+        uc.reg_write(UC_ARM_REG_PC,SYM['th_map']|1)
+    def see_status_ink(uc,a,size,user):
+        mapped.append(r('R0')&0xf8fcf8)
+    mu.hook_del(color_hook)
+    status_hooks=[mu.hook_add(UC_HOOK_CODE,handler,begin=addr,end=addr)
+                  for addr,handler in ((0x42ba6,map_status_ink),(0x1bf18,see_status_ink),
+                                       (0x1b744,see_status_ink),(0x418f8,h_gui('battery-outline')),
+                                       (0x41a74,h_gui('battery-cell')),(0x427b8,h_gui('battery-vertices')))]
+    for level in range(5):
+        mu.mem_write(battery+0x10,bytes([level]))
+        mapped.clear()
+        fills,_,inside=paint(SYM['custom_status_cb'],status,160,16)
+        check(f'battery level {level} puts white ink over the black status background',
+              inside and [0,0,159,15] in fills and mapped==[0xf8fcf8]*(level+1) and
+              sum(op=='battery-cell' for op,_ in gui)==level)
+    for hook in status_hooks:
+        mu.hook_del(hook)
+    color_hook=mu.hook_add(UC_HOOK_CODE,h_gui('color'),begin=0x42ba6,end=0x42ba6)
+    mu.mem_write(status_data+0x10,saved_status)
+    # The root callback records the handle at creation; skip stock init in the fixture.
+    mu.mem_write(S+540,struct.pack('<I',status))
 
     # Stock status sprites bypass the indexed-palette hook. Inspect what
     # reaches the original direct-color method, including the antenna ink.

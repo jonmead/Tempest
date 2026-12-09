@@ -17,7 +17,7 @@
   select { font: inherit; font-size: .9rem; color: inherit; padding: 8px 10px; border: 1px solid #b3bfd2;
     border-radius: 7px; background: white; }
   select:focus-visible { outline: 2px solid #2151be; outline-offset: 2px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(218px, 1fr)); gap: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
   article { background: #fff; border: 1px solid #d6deeb; border-radius: 12px; padding: 14px; }
   h2 { margin: 0 0 10px; font-size: 16px; }
   canvas { display: block; width: 100%; max-width: 320px; height: auto; margin: auto;
@@ -51,7 +51,7 @@
 </main>
 <script>
 const data = /* FIRMWARE_PALETTES */ [];
-const gpioIcons = {
+const statusIcons = {
   antenna: ['1111111','0100010','0010100','0001000','0001000','0001000','0001000','0001000','0001000','0001000','0001000'],
   scan: ['0100010','1100011','0110110','0011100','0110110','1100011','0100010']
 };
@@ -111,9 +111,9 @@ function render({name, colors, display}) {
   display.setAttribute('aria-label', name + ', ' + view + ' screen, ' + labels + ' labels');
   rect(0,0,160,128,colors.menu);
   rect(0,0,160,16,colors.statusBg);
-  icon(gpioIcons.antenna,3,2,colors.statusInk);
+  icon(statusIcons.antenna,3,2,colors.statusInk);
   [3,5,8,11].forEach((height,i) => rect(13+i*3,13-height,2,height,colors.statusInk));
-  icon(gpioIcons.scan,119,4,colors.statusInk);
+  icon(statusIcons.scan,119,4,colors.statusInk);
   rect(134,2,24,11,colors.statusInk);
   rect(135,3,22,9,colors.statusBg);
   rect(132,5,2,5,colors.statusInk);

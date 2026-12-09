@@ -120,10 +120,10 @@ Under **Radio Setting → Theme**, choose **User** and open the indented
 After building the User firmware, generate a standalone HTML preview with
 its matching symbol file:
 
-\`\`\`sh
+```sh
 python3 tools/preview_themes.py out/<firmware>.bin \
   tools/vfo3/scope/scope_cave.sym out/theme-preview.html
-\`\`\`
+```
 
 The preview runs the firmware color mapping in Unicorn and quantizes it to
 RGB565. The demo channel data, fonts and widget drawing are illustrative.
