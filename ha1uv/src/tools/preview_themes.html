@@ -136,9 +136,9 @@ function render({name, colors, display}) {
     const tx = view === 'tx';
     const fg = tx ? colors.selectedInk : colors.rxInk;
     rect(0,16,160,112,tx?colors.tx:colors.rx);
-    line(tx?'TRANSMITTING':'RECEIVING',80,32,9,fg,'center',700);
-    line(channels[0][1],80,62,15,fg,'center',700);
-    line(tx?'HIGH POWER':'462.67500',80,99,10,fg,'center');
+    line('HARVARD FIRE',80,53,22,fg,'center');
+    line(tx?'HIGH POWER':'154.25000',80,95,10,fg,'center');
+    line(tx?'DPL 023I':'PL 141.3',80,113,15,fg,'center');
     return;
   }
 

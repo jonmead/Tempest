@@ -118,9 +118,11 @@ theme's colors and toggles after confirmation.
   signal strip while leaving the TX power display available.
 - In single VFO, a long channel name can wrap to two centered lines at the
   largest size the card can fit.
-- **RX/TX screen** is off by default. Turn it on to show the active channel
-  across the main display during receive or transmit. The top status bar
-  stays visible.
+- **RX/TX screen** is off by default. Turn it on to show the active channel in
+  the large 24-pixel face, with two lines for longer names. The status bar
+  stays visible. The bottom of the screen shows the receive frequency or
+  transmit power and the configured PL or DPL for that direction. The tone
+  display follows Talk Around and Frequency Reversal.
 - **Main soft keys** hides Menu and Exit on the User main screen by default.
   The physical keys and the menu screens keep their normal behavior.
 - **VFO cards** defaults to Floating. It uses the Menu background swatch as

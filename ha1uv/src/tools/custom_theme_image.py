@@ -12,9 +12,9 @@ from native_radio_digits import native_digits
 from hinted_display_font import build_typeface_bank
 
 
-BANK_ADDRESS = 0x7BC00
+BANK_ADDRESS = 0x7BE00
 MAX_FONT_RANGES = 48
-TYPEFACE_BANK_ADDRESS = 0x7C200
+TYPEFACE_BANK_ADDRESS = 0x7C400
 BANK_MAGIC = 0x31544643
 FLASH_END = 0x80000
 

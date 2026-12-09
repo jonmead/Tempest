@@ -575,7 +575,7 @@ void custom_systick(void){
   }
 }
 #ifdef TEMPEST_FONT_BANK
-#define CUSTOM_FONT_BANK ((const u32*)0x7bc00u)
+#define CUSTOM_FONT_BANK ((const u32*)0x7be00u)
 #ifdef TEMPEST_NATIVE_DIGITS
 #define CUSTOM_FONT_MAX_RANGES 16u
 #else
@@ -583,7 +583,7 @@ void custom_systick(void){
 #endif
 #define CUSTOM_FONT_MAGIC 0x31544643u  /* CFT1 */
 #ifdef TEMPEST_TYPEFACE
-#define TYPEFACE_BANK ((const u32*)0x7c200u)
+#define TYPEFACE_BANK ((const u32*)0x7c400u)
 const void *custom_typeface_face(const void *face){
   if (!face || TYPEFACE_BANK[0]!=0x31465054u || TYPEFACE_BANK[1]!=4) return face;  /* TPF1 */
   for (int i=0;i<4;i++){
@@ -1197,6 +1197,7 @@ static void text(const char*s,int x0,int y0,int x1,int y1,int al){ rect_t r={x0,
 #define STOCK_TEXT_DRAW FN(0x4138c,void(*)(const char*,const rect_t*,int,int,int))
 #define GUI_CharWidth FN(0x41d10,int(*)(u32))
 #define GUI_NextChar FN(0x43010,u32(*)(const char**))
+#define FONT_NAME24 ((const u8*)0x6edc0u)
 #define FONT_NAME20 ((const u8*)0x6ca78u)
 typedef struct { u8 width, advance, stride, pad; const u8 *pixels; } name_glyph_t;
 typedef struct name_props { u16 first, last; const name_glyph_t *glyphs; const struct name_props *next; } name_props_t;
@@ -1224,62 +1225,63 @@ static void name_ink(const char *line,const u8 *font,int *top,int *end){
   if (!*end) *top=0;
 }
 
-/* Draw the two lines inside the same TEXT widget, with a gap measured from
-   their visible pixels. This keeps the large face above the metadata rows. */
+/* Center two lines by their visible pixels, with a two-pixel gap. */
+static int draw_wrapped_name(const char *name,const rect_t *r,const u8 *font){
+  int width=r->x1-r->x0+1, height=r->y1-r->y0+1;
+  int total=0;
+  for (const char *p=name;*p;) total+=GUI_CharWidth(GUI_NextChar(&p));
+  if (total<=width) return 0;
+
+  const char *split=0, *rest=0, *p=name;
+  int left=0, best=0x7fff, word=0;
+  while (*p){
+    const char *start=p;
+    u32 ch=GUI_NextChar(&p);
+    int advance=GUI_CharWidth(ch);
+    left+=advance;
+    if (!*p) break;
+    int space=ch==' ', first=left-(space?advance:0), second=total-left;
+    int difference=first-second;
+    if (difference<0) difference=-difference;
+    if (first>0 && first<=width && second<=width &&
+        ((space && !word) || (space==word && difference<best))){
+      split=space? start : p; rest=p; best=difference; word=space;
+    }
+  }
+  char first[36];
+  if (!split || split-name>=sizeof(first)) return 0;
+  int count=split-name;
+  for (int i=0;i<count;i++) first[i]=name[i];
+  first[count]=0;
+  while (*rest==' ') rest++;
+  const u8 *face=font;
+  for (;;){
+    int top1,end1,top2,end2;
+    name_ink(first,face,&top1,&end1);
+    name_ink(rest,face,&top2,&end2);
+    int ink_height=end1-top1+2+end2-top2;
+    if (ink_height<=height){
+      int y=r->y0+(height-ink_height)/2;
+      GUI_SetFont(face);
+      text(first,r->x0,y-top1,r->x1,y-top1+face[25]-1,2);
+      y+=end1-top1+2;
+      text(rest,r->x0,y-top2,r->x1,y-top2+face[25]-1,2);
+      GUI_SetFont(font);
+      return 1;
+    }
+    if (face[24]==16) return 0;
+    face=face[24]==24? FONT_NAME20 : FONT16;
+#ifdef TEMPEST_TYPEFACE
+    face=custom_typeface_face(face);
+#endif
+  }
+}
+
 void custom_vfo_name_draw(const char *name,const rect_t *r,int align,int wrap,int rotation){
   if (S->vfo_name_paint && name){
     const u8 *font=GUI_SetFont(0);
-    int width=r->x1-r->x0+1, height=r->y1-r->y0+1;
-    if (font && *(const u32*)font==0x402a5u && (font[24]==24 || font[24]==20)){
-      int total=0;
-      for (const char *p=name;*p;) total+=GUI_CharWidth(GUI_NextChar(&p));
-      if (total>width){
-        const char *split=0, *rest=0, *p=name;
-        int left=0, best=0x7fff, word=0;
-        while (*p){
-          const char *start=p;
-          u32 ch=GUI_NextChar(&p);
-          int advance=GUI_CharWidth(ch);
-          left+=advance;
-          if (!*p) break;
-          int space=ch==' ', first=left-(space?advance:0), second=total-left;
-          int difference=first-second;
-          if (difference<0) difference=-difference;
-          if (first>0 && first<=width && second<=width &&
-              ((space && !word) || (space==word && difference<best))){
-            split=space? start : p; rest=p; best=difference; word=space;
-          }
-        }
-        char first[36];
-        if (split && split-name<sizeof(first)){
-          int count=split-name;
-          for (int i=0;i<count;i++) first[i]=name[i];
-          first[count]=0;
-          while (*rest==' ') rest++;
-          const u8 *face=font;
-          for (;;){
-            int top1,end1,top2,end2;
-            name_ink(first,face,&top1,&end1);
-            name_ink(rest,face,&top2,&end2);
-            int ink_height=end1-top1+2+end2-top2;
-            if (ink_height<=height){
-              int y=r->y0+(height-ink_height)/2;
-              GUI_SetFont(face);
-              text(first,r->x0,y-top1,r->x1,y-top1+face[25]-1,2);
-              y+=end1-top1+2;
-              text(rest,r->x0,y-top2,r->x1,y-top2+face[25]-1,2);
-              GUI_SetFont(font);
-              return;
-            }
-            if (face[24]==16) break;
-            face=face[24]==24? FONT_NAME20 : FONT16;
-#ifdef TEMPEST_TYPEFACE
-            face=custom_typeface_face(face);
-#endif
-          }
-        }
-      }
-    }
+    if (font && *(const u32*)font==0x402a5u && (font[24]==24 || font[24]==20) &&
+        draw_wrapped_name(name,r,font)) return;
   }
   STOCK_TEXT_DRAW(name,r,align,wrap,rotation);
 }
@@ -1549,6 +1551,26 @@ void popup_hook(u32 a0,u32 a1,u32 a2,u32 a3,u32 a4){
 static int activity_wanted(void){
   return custom_active() && (S->custom_display&DISPLAY_TAKEOVER) && S->hdlg && (S->rx || S->txon);
 }
+static const char *activity_tone(const u8 *record,int tx,char *label){
+  /* Match the stock radio setup. Reverse swaps RX and TX fields.
+     Talk Around transmits with the RX field and leaves reception alone. */
+  int tx_field=tx? !(record[0x1e]&0x18) : (record[0x1e]&0x08)!=0;
+  const u8 *tone=record+(tx_field? 0x1b : 0x18);
+  u8 kind=tone[0]>>6;
+  u16 value=((tone[0]&0xf)<<8)|tone[1];
+  if (kind==1){
+    if (value<50) value=CTCSS_TAB[value];
+    label[0]='P'; label[1]='L'; label[2]=' ';
+    char *p=utoa_(value/10,label+3);
+    *p++='.'; *p++='0'+value%10; *p=0;
+  } else if (kind){
+    label[0]='D'; label[1]='P'; label[2]='L'; label[3]=' ';
+    label[4]='0'+((value>>6)&7); label[5]='0'+((value>>3)&7); label[6]='0'+(value&7);
+    label[7]=kind==2? 'N' : 'I'; label[8]=0;
+  } else return "No tone";
+  return label;
+}
+
 static void activity_cb(wmmsg_t *m){
   if (m->hWin==S->hw_activity){
     if (m->MsgId==0x0b) S->hw_activity=0;
@@ -1571,18 +1593,27 @@ static void activity_cb(wmmsg_t *m){
       u32 bg=tx? 0xFFC80000u : color_choice(COLOR_RX_BG,C_RX);
       u32 fg=tx? C_BG : color_choice(COLOR_RX_FG,C_BG);
       fill(bg>>24==0xFD? bg : TBG(bg),0,0,159,111);
-      GUI_SetTextMode(2); GUI_SetColor(fg); GUI_SetFont(FONT10);
-      text(tx? "TRANSMITTING" : "RECEIVING",4,10,155,22,2);
-      GUI_SetFont(FONT16);
-      text(n? channel : band,4,36,155,56,2);
+      GUI_SetTextMode(2); GUI_SetColor(fg);
+      const char *name=n? channel : band;
+      const rect_t name_box={4,6,155,67};
+      GUI_SetFont(FONT_NAME24);
+      if (!draw_wrapped_name(name,&name_box,GUI_SetFont(0)))
+        GUI_DispStrRect(name,&name_box,14,0);
+
       GUI_SetFont(FONT10);
       if (tx){
         u32 power=tx_pw();
         text(power==0? "LOW POWER" : power==1? "MID POWER" : power==2? "HIGH POWER" : "",
-             4,78,155,90,2);
+             4,72,155,85,14);
       } else if (S->home){
         char freq[12]; fmt_f(S->home,freq);
-        text(freq,4,78,155,90,2);
+        text(freq,4,72,155,85,14);
+      }
+      const u8 *record=*(const u8* const*)(r+0x144);
+      if (record){
+        char label[12];
+        GUI_SetFont(FONT16);
+        text(activity_tone(record,tx,label),4,88,155,105,14);
       }
       return;
     }

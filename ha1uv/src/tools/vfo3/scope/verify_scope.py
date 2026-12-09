@@ -896,7 +896,7 @@ check('P003: channel list VFO row names come from vfo_name (bl at 0x16e10), not 
 if 'custom_systick_glue' in SYM:
     print('--- Custom theme ---')
     has_font='custom_font_glue' in SYM
-    native_font=has_font and struct.unpack('<I',rd(0x7bc04,4))[0]<=16
+    native_font=has_font and struct.unpack('<I',rd(0x7be04,4))[0]<=16
     typeface='custom_typeface_glue' in SYM
     typeface_faces={}
 
@@ -914,7 +914,7 @@ if 'custom_systick_glue' in SYM:
           rd(S,4)==struct.pack('<I',0x5043000e) and r('R0')==0xffffffff)
 
     if has_font:
-        bank=0x7bc00
+        bank=0x7be00
         first,last,alternate=struct.unpack('<III',rd(bank+8,12))
         offset=0
         glyph=first+offset
@@ -932,8 +932,8 @@ if 'custom_systick_glue' in SYM:
                   all(bitmap_ptr(0x60,0xc3,a)==a for a in (0x67c1c,0x6bc48,0x6be00,0x6dcdc)))
         if typeface:
             check('The complete typeface bank contains four proportional faces',
-                  rd(0x7c200,8)==struct.pack('<4sI',b'TPF1',4))
-            typeface_faces=dict(struct.iter_unpack('<II',rd(0x7c208,32)))
+                  rd(0x7c400,8)==struct.pack('<4sI',b'TPF1',4))
+            typeface_faces=dict(struct.iter_unpack('<II',rd(0x7c408,32)))
             theme_settings(0x60,0xc3,0x82)
             for original,face in typeface_faces.items():
                 call(SYM['custom_typeface_face'],original)
@@ -944,7 +944,7 @@ if 'custom_systick_glue' in SYM:
                 letters_and_digits='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
                 check('Every letter and digit in the face has a one-bit glyph in the alternate bank',
                       (low,high)==(0x20,0x7e) and rd(original+28,4)==struct.pack('<I',tail) and
-                      all(0x7c200<=entry(c)[4]<B+len(img) for c in letters_and_digits))
+                      all(0x7c400<=entry(c)[4]<B+len(img) for c in letters_and_digits))
                 check('Digits share one advance while narrow and wide letters have their own',
                       len({entry(c)[1] for c in '0123456789'})==1 and entry('I')[1]<entry('W')[1])
             for compact in (0x68928,0x6a580,0x69558):
@@ -1319,7 +1319,9 @@ if 'custom_systick_glue' in SYM:
 
     def name_font(uc,a,size,user):
         previous=active_font[0]
-        if r('R0'): active_font[0]=r('R0')
+        if r('R0'):
+            active_font[0]=r('R0')
+            gui.append(('font',[active_font[0]]))
         ret(uc,previous)
 
     def name_advance(uc,a,size,user):
@@ -1382,7 +1384,7 @@ if 'custom_systick_glue' in SYM:
     check('other widgets keep their own stock text behavior',
           not name_lines(b'HARVARD FIRE',widget=0x824) and stock_draws==[b'HARVARD FIRE'])
     for hook in hooks: mu.hook_del(hook)
-    mu.hook_add(UC_HOOK_CODE,h_gui('font'),begin=0x42be0,end=0x42be0)
+    font_hook=mu.hook_add(UC_HOOK_CODE,h_gui('font'),begin=0x42be0,end=0x42be0)
     dlgitem_hook=mu.hook_add(UC_HOOK_CODE,h_gui('dlgitem'),begin=0x493cc,end=0x493cc)
     cb_meter=current_meter[6]
     meter_win=st()['hm']
@@ -1584,7 +1586,7 @@ if 'custom_systick_glue' in SYM:
     call(SYM['dlg_hook'],msg)
     mu.mem_write(VL,bytes([1,0,0,0]))
     mu.mem_write(RADIO+0xb4,b'\0')
-    mu.mem_write(RADIO+0xc5,b'MAIN CHANNEL')
+    mu.mem_write(RADIO+0xc5,b'FIRE'.ljust(12,b'\0'))
     mu.mem_write(RADIO+0xd5,struct.pack('<I',HOME))
     mu.mem_write(RADIO+0xc,b'\2\0')
     mu.mem_write(RX,b'\1')
@@ -1595,15 +1597,54 @@ if 'custom_systick_glue' in SYM:
     activity_handle=struct.unpack('<I',rd(S+552,4))[0]
     check('RX creates an opaque full-width child under the status bar',len(activity)==1 and activity_handle)
     if activity:
-        fills,labels,inside=paint(activity[0][6],activity_handle,160,112)
-        check('RX takeover shows the actual channel, tuned frequency and bounded background',
-              [x[0] for x in labels]==[b'RECEIVING',b'MAIN CHANNEL',b'146.52000'] and inside and
-              [0,0,159,111] in fills)
+        mu.hook_del(font_hook)
+        activity_hooks=[mu.hook_add(UC_HOOK_CODE,fn,begin=addr,end=addr) for addr,fn in (
+            (0x42be0,name_font),(0x41d10,name_advance),(0x43010,next_name_char))]
+
+        def activity_screen():
+            return paint(activity[0][6],activity_handle,160,112)
+
+        record,=struct.unpack('<I',rd(RADIO+0x144,4))
+        mu.mem_write(record+0xf,b'\x08')       # High power
+        mu.mem_write(record+0x18,b'\x45\x85')  # RX PL 141.3 Hz
+        mu.mem_write(record+0x1b,b'\xc0\x13')  # TX inverted DPL 023
+        fills,labels,inside=activity_screen()
+        check('RX shows the name in the 24-pixel face above frequency and PL, with no heading',
+              [x[0] for x in labels]==[b'FIRE',b'146.52000',b'PL 141.3'] and inside and
+              [0,0,159,111] in fills and next(g[1][0] for g in gui if g[0]=='font')==0x6edc0)
+
+        mu.mem_write(RADIO+0xc5,long_name)
+        _,labels,_=activity_screen()
+        check('The activity screen wraps a wide name at the word break above its details',
+              [x[0] for x in labels[:2]]==[b'WWWWWW',b'WWWWW'] and
+              0<=labels[0][1][1]<labels[1][1][1] and labels[1][1][3]<labels[2][1][1])
+        mu.mem_write(RADIO+0xc5,b'FIRE'.ljust(12,b'\0'))
+
+        mu.mem_write(record+0x1e,b'\x08')
+        check('RX shows the TX tone field in frequency reversal',
+              activity_screen()[1][-1][0]==b'DPL 023I')
+        mu.mem_write(record+0x18,b'\x40\x00')
+        mu.mem_write(record+0x1e,b'\x10')
+        check('RX still uses its own tone in Talk Around and expands indexed PL',
+              activity_screen()[1][-1][0]==b'PL 67.0')
+
         mu.mem_write(RADIO+0xd,b'\1')
         call(SYM['scope_tick'],RADIO)
-        _,labels,_=paint(activity[0][6],activity_handle,160,112)
-        check('TX switches the existing overlay to transmit status',
-              [x[0] for x in labels][:2]==[b'TRANSMITTING',b'MAIN CHANNEL'])
+        check('Talk Around uses the RX tone for TX',
+              [x[0] for x in activity_screen()[1]]==[b'FIRE',b'HIGH POWER',b'PL 67.0'])
+        mu.mem_write(record+0x1e,b'\x08')
+        check('Frequency reversal uses the RX tone for TX',
+              activity_screen()[1][-1][0]==b'PL 67.0')
+        mu.mem_write(record+0x1e,b'\x00')
+        check('Normal TX shows power and its configured DPL',
+              [x[0] for x in activity_screen()[1]]==[b'FIRE',b'HIGH POWER',b'DPL 023I'])
+        mu.mem_write(record+0x1b,b'\x80\x13')
+        check('Normal DPL has an N suffix',activity_screen()[1][-1][0]==b'DPL 023N')
+        mu.mem_write(record+0x1b,b'\x00\x00')
+        check('An unset code displays No tone',activity_screen()[1][-1][0]==b'No tone')
+        mu.mem_write(record+0x18,b'\x00\x00')
+        for hook in activity_hooks: mu.hook_del(hook)
+        font_hook=mu.hook_add(UC_HOOK_CODE,h_gui('font'),begin=0x42be0,end=0x42be0)
     mu.mem_write(RADIO+0xd,b'\0')
     mu.mem_write(RX,b'\0')
     gui.clear()
