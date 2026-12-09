@@ -935,12 +935,16 @@ if 'custom_systick_glue' in SYM:
               img[0x67c14-B:0x70730-B]==base[0x67c14-B:0x70730-B] and
               all(img[a-B:a-B+4]==base[a-B:a-B+4] for a in (0x401ba,0x401f0,0x402fc)))
 
-    theme_settings(0x60,0xc3)
-    call(SYM['th_map'],0xffffffff,1)
-    slate=r('R0')
-    theme_settings(0x60,0xc0)
-    call(SYM['th_map'],0xffffffff,1)
-    check('Custom preset can switch from Slate to Stock',slate!=0xffffffff and r('R0')==0xffffffff)
+    def preset_bg(options):
+        theme_settings(0x60,options)
+        call(SYM['th_map'],0xffffffff,1)
+        return r('R0')&0xf8fcf8
+
+    for removed,saved,fallback in (('Slate',0xc3,0xc1),('GitHub Light',0x60,0xc0),
+                                   ('Glacier',0x81,0x80),('Midnight Plum',0x82,0x63)):
+        check(f'a saved {removed} selection uses the remaining fallback',preset_bg(saved)==preset_bg(fallback))
+    check('Paper, Dracula and Solarized Light keep their existing EEPROM IDs',
+          (preset_bg(0x80),preset_bg(0x63),preset_bg(0x61))==(0xf8f0e0,0x282830,0xf8f4e0))
 
     mu.mem_write(PG_WHICH,b'\x05')
     mu.mem_write(PG_VAL,b'\0')
@@ -1099,13 +1103,37 @@ if 'custom_systick_glue' in SYM:
     menu_key(4)
     call(SYM['th_map'],0xff1e3c8c,1)
     check('a named preset suspends User overrides',r('R0')==0xff1e3c8c)
-    for _ in range(11):
+    for _ in range(7):
         menu_key(4)
     call(SYM['th_map'],0xff1e3c8c,1)
     check('cycling back to User restores the saved swatches',r('R0')&0xf8fcf8==0x00b0e8)
     theme_settings(0x60,0xc0)
     call(SYM['th_map'],0xff1e3c8c,1)
     check('reloading EEPROM retains User as the active palette and restores its swatches',r('R0')&0xf8fcf8==0x00b0e8)
+
+    # Use existing User swatches with a removed base palette in an EEPROM snapshot.
+    from binascii import crc_hqx
+    old_records={}
+    for offset in (0xd900,0xd980):
+        record=bytearray(EE.get(offset+i,0) for i in range(24))
+        if record[:4]!=b'TMP1':
+            continue
+        old_records[offset]=bytes(record)
+        record[5]=10  # Midnight Plum's EEPROM ID
+        record[-2:]=struct.pack('<H',crc_hqx(record[:-2],0xffff))
+        EE.update({offset+i:value for i,value in enumerate(record)})
+    theme_settings(0x60,0xc0)
+    call(SYM['th_map'],0xff000000,0)
+    inherited_text=r('R0')&0xf8fcf8
+    call(SYM['th_map'],0xffffffff,1)
+    saved_background=r('R0')&0xf8fcf8
+    call(SYM['th_map'],0xff1e3c8c,1)
+    check('a removed User base falls back without losing saved overrides',
+          bool(old_records) and inherited_text==0xf8f8f0 and saved_background==0x183c88 and
+          r('R0')&0xf8fcf8==0x00b0e8)
+    for offset, record in old_records.items():
+        EE.update({offset+i:value for i,value in enumerate(record)})
+    theme_settings(0x60,0xc0)
 
     # Exercise the original battery painter across empty to full while
     # intercepting its final emWin calls.
@@ -1204,8 +1232,13 @@ if 'custom_systick_glue' in SYM:
         compact=panel_geometry(address,count)
         check(f'{count} VFO layout reclaims the RX strip and leaves a gap between inset cards',
               normal[0][1]==17 and compact[0][1]==1 and sum(compact[-1][1::2])==sum(normal[-1][1::2]) and
-              all(x==4 and w==150 for x,_,w,_ in compact) and
+              all(x==8 and w==142 for layout in (normal,compact) for x,_,w,_ in layout) and
               all(y+h+2<=next_y for (_,y,_,h),(_,next_y,_,_) in zip(compact,compact[1:])))
+        tpl=r('R0')
+        widgets=[struct.unpack('<hhhh',rd(tpl+(3+13*slot+k)*28+10,8))
+                 for slot in range(count) for k in range(12)]
+        check(f'{count} VFO layout keeps visible widgets within the narrower cards',
+              all(8<x and w>0 and x+w<=148 for x,_,w,_ in widgets if x<160))
         check(f'{count} VFO main screen parks its soft keys while User hides them',
               all(struct.unpack('<h',rd(r('R0')+(5+13*count-3+i)*28+12,2))[0]>112 for i in range(3)))
 
@@ -1351,14 +1384,18 @@ if 'custom_systick_glue' in SYM:
     open_reset()
     check('opening Reset theme to lists presets without writing settings',
           rd(PG_WHICH,1)==b'\x09' and original_color==menu_color() and not ee)
-    mu.mem_write(PG_VAL,b'\x0a')
-    check('the expanded picker scrolls to Midnight Plum',last_label()==b'Midnight Plum')
+    mu.mem_write(PG_VAL,bytes([6]))
+    check('the reset picker opens with only the remaining presets',
+          [item[0] for item in paint(SYM['bs_list_cb'],0x888,140,94)[1]]==
+          [b'Preset: Stock',b'Preset: Dark',b'Preset: Tactical',b'Solarized Light',b'One Dark',b'Dracula',b'Paper'][1:])
+    page_msg(0x403,created[-1]+0x100)
+    check('the reset picker wraps from Paper to Stock',rd(PG_VAL,1)==bytes(1))
     menu_key(5)
     check('Exit cancels the reset and returns to Radio Setting',
           parents==[(RAW,0,3,0)] and original_color==menu_color() and not ee)
 
     open_reset()
-    mu.mem_write(PG_VAL,b'\x0a')
+    mu.mem_write(PG_VAL,bytes([6]))
     reject_palette_write.append(True)
     menu_key(4)
     reject_palette_write.clear()
@@ -1370,10 +1407,10 @@ if 'custom_systick_glue' in SYM:
     menu_key(4)
     check('Reset replaces User colors without saving unrelated options',
           len(ee)==1 and ee[0][0] in (0xd900,0xd980) and
-          ee[0][4][:4]==b'TMP1' and ee[0][4][5:7]==b'\x0a\1' and not any(ee[0][4][7:-2]))
+          ee[0][4][:4]==b'TMP1' and ee[0][4][5:7]==bytes([8,1]) and not any(ee[0][4][7:-2]))
     for _ in range(2):
         call(SYM['th_map'],0xffffffff,1)
-        check('User uses the new Midnight Plum palette',r('R0')&0xf8fcf8==0x201428)
+        check('User uses the Paper palette after reset or reload',r('R0')&0xf8fcf8==0xf8f0e0)
         theme_settings(0x60,0xcc,0x91)
 
     call(SYM['th_module'],RAW,parent_entry|1,1,0)

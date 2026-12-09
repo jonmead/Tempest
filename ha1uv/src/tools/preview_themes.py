@@ -52,10 +52,11 @@ def palettes(image, symbols):
     if not 1 <= count <= 16:
         raise ValueError('Palette table does not match the firmware')
     entries = unpack(f'<{count}I', cpu.mem_read(symbols['CUSTOM_PALETTES'], count*4))
+    ids = cpu.mem_read(symbols['PALETTE_IDS'], count) if 'PALETTE_IDS' in symbols else range(count)
     cpu.mem_write(STATE+THEME, bytes([3]))
 
     cards = []
-    for index, ptr in enumerate(entries):
+    for index, ptr in zip(ids, entries):
         name = bytes(cpu.mem_read(ptr, 24)).split(b'\0', 1)[0].decode('ascii')
         cpu.mem_write(STATE+OPTIONS, bytes([(index&3) | ((index&4)<<3) | ((index&8)<<4)]))
         colors = {}

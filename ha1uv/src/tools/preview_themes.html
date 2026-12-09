@@ -145,6 +145,8 @@ function render({name, colors, display}) {
   const n = Number(count);
   const shadow = shadowColor(colors.menu);
   const top = 18;
+  const cardLeft = 8;
+  const cardWidth = 142;
   const step = Math.floor(110/n);
   for (let i=0; i<n; i++) {
     const y = top + step*i;
@@ -152,13 +154,13 @@ function render({name, colors, display}) {
     const [, channel, frequency, metadata] = channels[i];
     const bg = i===0?colors.selected:colors.background;
     const fg = i===0?colors.selectedInk:colors.ink;
-    rect(6,y+2,150,h,shadow);
-    rect(4,y,150,h,bg);
+    rect(cardLeft+2,y+2,cardWidth,h,shadow);
+    rect(cardLeft,y,cardWidth,h,bg);
     if (minimal) line(channel,79,y+h/2,n===3?12:17,fg,'center',700);
     else {
-      line(channel,12,y+(n===3?10:16),n===3?11:15,fg,'left',700);
-      line(metadata,12,y+h-8,7,fg);
-      line(frequency,146,y+h-8,8,fg,'right');
+      line(channel,cardLeft+6,y+(n===3?10:16),n===3?11:15,fg,'left',700);
+      line(metadata,cardLeft+6,y+h-8,7,fg);
+      line(frequency,cardLeft+cardWidth-6,y+h-8,8,fg,'right');
     }
   }
 }

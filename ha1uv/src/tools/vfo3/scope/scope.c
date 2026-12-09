@@ -237,15 +237,23 @@ static const struct { const char *name; u32 rgb; u8 red_mix; } LED_COLORS[]={
 #define CUSTOM_LEGACY_TAG 0xa0
 #define CUSTOM_EXTRA_PALETTE 0x80
 #define CUSTOM_PALETTE_MASK (0x23 | CUSTOM_EXTRA_PALETTE)
-enum { FIRST_EXTRA_PALETTE=8, CUSTOM_PALETTE_COUNT=11 };
+enum { FIRST_EXTRA_PALETTE=8, STORED_PALETTE_COUNT=11, CUSTOM_PALETTE_COUNT=7 };
+/* Keep the EEPROM IDs stable. Old selections use these menu rows:
+   Slate -> Dark; GitHub Light -> Stock; Glacier -> Paper; Midnight Plum -> Dracula. */
+static const u8 PALETTE_ROWS[STORED_PALETTE_COUNT]={0,1,2,1,0,3,4,5,6,6,5};
+static const u8 PALETTE_IDS[CUSTOM_PALETTE_COUNT]={0,1,2,5,6,7,8};
 #define CUSTOM_STOCK_FONT 4
 #define CUSTOM_HIDE_METER 8
 #define CUSTOM_DIM_BLINK 16
 #define CUSTOM_DEFAULT (CUSTOM_STOCK_FONT|CUSTOM_DIM_BLINK)  /* Stock colours and font, meter on */
 static int custom_active(void){ return S->magic==SMAGIC && S->theme==CUSTOM_THEME; }
-static u8 custom_preset(void){
+static u8 custom_preset_id(void){
   u8 v=S->custom_options;
   return (v&3u)|((v&0x20u)>>3)|((v&CUSTOM_EXTRA_PALETTE)>>4);
+}
+static u8 custom_preset(void){ return PALETTE_ROWS[custom_preset_id()]; }
+static u8 user_base_row(void){
+  return S->palette_have? PALETTE_ROWS[S->palette_base] : custom_preset();
 }
 static void save_custom_options(void){
   u8 v=S->custom_options;
@@ -253,7 +261,7 @@ static void save_custom_options(void){
   EE_WRITE(EE_CUSTOM,1,&v,1);
 }
 static u8 theme_palette(void){
-  return custom_active()? (S->palette_is_user? S->palette_base : custom_preset()) : S->theme;
+  return custom_active()? (S->palette_is_user? PALETTE_ROWS[S->palette_base] : custom_preset()) : S->theme;
 }
 static u16 active_palette_overrides(void){ return S->palette_is_user? S->palette_enabled : 0; }
 enum { DISPLAY_TAKEOVER=2, DISPLAY_SOFTKEYS=4, DISPLAY_PLAIN_CARDS=8, PALETTE_NO_USER=16 };
@@ -304,7 +312,7 @@ static int palette_read(u8 *p,int slot){
     return 0;
   }
   S->palette_writable|=(u8)(1u<<slot);
-  if (p[5]>=CUSTOM_PALETTE_COUNT || p[6]>=32 || palette_crc(p)!=(u16)(p[PALETTE_BYTES-2]|p[PALETTE_BYTES-1]<<8)) return 0;
+  if (p[5]>=STORED_PALETTE_COUNT || p[6]>=32 || palette_crc(p)!=(u16)(p[PALETTE_BYTES-2]|p[PALETTE_BYTES-1]<<8)) return 0;
   for (int i=0;i<COLOR_ROLES;i++) if (p[7+i]>=SWATCH_COUNT) return 0;
   return 1;
 }
@@ -466,7 +474,7 @@ static void span_load(void){
   { u8 p=0; EE_READ(EE_CUSTOM,&p,1);
     S->custom_options=CUSTOM_DEFAULT;
     if ((p&0xc0)==CUSTOM_OPTION_TAG) S->custom_options=p&0x3f;
-    else if ((p&0xe0)==CUSTOM_EXTRA_PALETTE && FIRST_EXTRA_PALETTE+(p&3u)<CUSTOM_PALETTE_COUNT)
+    else if ((p&0xe0)==CUSTOM_EXTRA_PALETTE && FIRST_EXTRA_PALETTE+(p&3u)<STORED_PALETTE_COUNT)
       S->custom_options=p;
     else if ((p&0xe0)==CUSTOM_PREVIOUS_TAG) S->custom_options=p&0x1f;
     else if ((p&0xe0)==CUSTOM_LEGACY_TAG){
@@ -848,12 +856,6 @@ static const theme_t THEMES[]={
     {{58,68,36},{48,42,28},{34,78,26},{110,34,18},{110,96,30}},
     {{150,138,82},{190,150,40},{84,130,40},{170,60,30},{200,170,60}} },
 #ifdef TEMPEST_CUSTOM_THEME
-  { {15,23,34},{219,230,242},{244,248,255},                                 /* Slate */
-    {{26,55,85},{13,64,74},{15,77,53},{103,40,54},{100,74,28}},
-    {{114,182,250},{81,203,218},{91,193,140},{239,118,140},{238,190,89}} },
-  { {255,255,255},{31,35,40},{255,255,255},                                 /* GitHub Light */
-    {{9,83,165},{6,96,111},{21,110,51},{164,29,45},{118,74,12}},
-    {{9,83,165},{6,96,111},{21,110,51},{164,29,45},{118,74,12}} },
   { {253,246,227},{48,69,75},{255,252,242},                                 /* Solarized Light, deeper text */
     {{31,91,132},{13,109,108},{81,96,3},{170,48,45},{123,80,2}},
     {{32,104,154},{14,105,100},{81,96,3},{177,42,40},{123,80,2}} },
@@ -866,12 +868,6 @@ static const theme_t THEMES[]={
   { {249,240,224},{52,40,34},{255,250,240},                                 /* Paper */
     {{91,52,36},{57,75,80},{59,79,46},{122,41,48},{104,63,13}},
     {{119,62,40},{39,96,103},{65,92,37},{144,47,58},{128,73,7}} },
-  { {233,247,248},{17,49,66},{244,253,255},                                 /* Glacier */
-    {{23,62,88},{12,85,99},{15,82,70},{111,45,76},{107,69,10}},
-    {{20,78,113},{9,99,108},{12,99,78},{138,56,92},{125,79,0}} },
-  { {35,23,44},{237,222,247},{254,244,255},                                 /* Midnight Plum */
-    {{71,49,112},{24,77,81},{33,76,56},{107,36,67},{108,72,32}},
-    {{187,155,244},{117,217,220},{134,216,163},{243,139,181},{244,199,134}} },
 #endif
 };
 #define TH_SIG 0x050206u
@@ -1606,6 +1602,7 @@ __attribute__((minsize)) static const u8 *sk_hide_tpl(const u8 *tpl,int n){
    1-px frame side falls off screen; the top and bottom lines stay (card joins, list/soft-key line). */
 #define LB_CREATE 0x46a81u
 #ifdef TEMPEST_CUSTOM_THEME
+enum { VFO_CARD_LEFT=8, VFO_CARD_WIDTH=142, VFO_CARD_SHADOW=2 };
 static const u8 *custom_vfo_cards(const u8 *tpl,int n){
   int compact=custom_meter_hidden(), minimal=custom_minimal(), cards=floating_cards();
   if ((!compact && !minimal && !cards) || (n!=18 && n!=31 && n!=44)) return tpl;
@@ -1638,13 +1635,14 @@ static const u8 *custom_vfo_cards(const u8 *tpl,int n){
       }
     }
     if (cards){
-      card[0]=4; card[2]=150; card[1]++; card[3]-=4;
+      card[0]=VFO_CARD_LEFT; card[2]=VFO_CARD_WIDTH; card[1]++; card[3]-=4;
+      const int right=VFO_CARD_LEFT+VFO_CARD_WIDTH-2;
       for (int k=1;k<13;k++){
         s16 *r=card+14*k;
         if (r[0]>=160) continue;
         int x=r[0], y=r[1], bottom=card[1]+card[3]-r[3];
-        r[0]=(s16)(x+(x<80? 5 : -5));
-        if (r[0]+r[2]>152) r[2]=(s16)(152-r[0]);
+        r[0]=(s16)(x+(x<80? VFO_CARD_LEFT+1 : -VFO_CARD_LEFT));
+        if (r[0]+r[2]>right) r[2]=(s16)(right-r[0]);
         r[1]=(s16)(minimal && k==5? card[1]+(card[3]-r[3])/2 :
                    y<card[1]? card[1] : y>bottom? bottom : y);
       }
@@ -1723,9 +1721,9 @@ static void paint_card_backdrop(void){
   u32 shadow=mix(canvas,lum(canvas)<240? 0xFF646474u : C_FG);
   for (u8 i=0;i<S->layout && i<3;i++){
     u32 h=WM_GetDlgItem(S->hdlg,0x85b+i);
-    if (!h || !win_rect(h,card) || card[0]-root[0]!=4) continue;
-    fill(TRAW(shadow),card[0]-root[0]+2,card[1]-root[1]+2,
-         card[2]-root[0]+2,card[3]-root[1]+2);
+    if (!h || !win_rect(h,card) || card[0]-root[0]!=VFO_CARD_LEFT) continue;
+    fill(TRAW(shadow),card[0]-root[0]+VFO_CARD_SHADOW,card[1]-root[1]+VFO_CARD_SHADOW,
+         card[2]-root[0]+VFO_CARD_SHADOW,card[3]-root[1]+VFO_CARD_SHADOW);
   }
 }
 #endif
@@ -1798,8 +1796,8 @@ static const char *const TH_TXT[]={"Stock","Dark","Tactical"
 #endif
 };
 #ifdef TEMPEST_CUSTOM_THEME
-static const char *const CUSTOM_PALETTES[CUSTOM_PALETTE_COUNT]={"Preset: Stock","Preset: Dark","Preset: Tactical","Preset: Slate",
-  "GitHub Light","Solarized Light","One Dark","Dracula","Paper","Glacier","Midnight Plum"};
+static const char *const CUSTOM_PALETTES[CUSTOM_PALETTE_COUNT]={"Preset: Stock","Preset: Dark","Preset: Tactical",
+  "Solarized Light","One Dark","Dracula","Paper"};
 __attribute__((used)) static const u8 preview_palette_count=CUSTOM_PALETTE_COUNT;
 static const char *const COLOR_ROLE_NAMES[COLOR_ROLES]={"Background","Primary text","Secondary text",
   "Selected VFO bg","Receiving VFO bg","Receiving VFO fg","Menu background",
@@ -1842,9 +1840,10 @@ static const char *custom_option_text(int row){
   default: return "";
   }
 }
-static void palette_select(u8 preset){
-  S->palette_is_user=preset==CUSTOM_PALETTE_COUNT;
+static void palette_select(u8 row){
+  S->palette_is_user=row==CUSTOM_PALETTE_COUNT;
   if (!S->palette_is_user){
+    u8 preset=PALETTE_IDS[row];
     S->custom_options=(S->custom_options&~CUSTOM_PALETTE_MASK)|(preset&3u)|
       ((preset&4u)<<3)|((preset&8u)<<4);
     save_custom_options();
@@ -1860,7 +1859,7 @@ static void custom_apply(u8 row){
   if (row>=USER_TAKEOVER_ROW && row<=USER_CARDS_ROW){
     u8 previous=S->custom_display;
     S->custom_display^=(u8)(DISPLAY_TAKEOVER<<(row-USER_TAKEOVER_ROW));
-    u8 base=S->palette_have? S->palette_base : custom_preset();
+    u8 base=S->palette_have? S->palette_base : PALETTE_IDS[custom_preset()];
     if (!palette_save(base,S->palette_is_user,S->palette_colors)) S->custom_display=previous;
     return;
   }
@@ -2019,7 +2018,7 @@ __attribute__((minsize)) static void bs_list_cb(wmmsg_t *m){
   u8 n=pg_n(), saved=S->pg_which==4? S->sk_hide : S->pg_which==3? S->pd_idx : S->pg_which==2? S->theme : S->pg_which? 0xff : bs_current();
 #ifdef TEMPEST_CUSTOM_THEME
   if (S->pg_which==PAGE_CUSTOM && S->custom_minimal) saved=5;
-  if (S->pg_which==PAGE_PALETTE_RESET) saved=S->palette_have? S->palette_base : custom_preset();
+  if (S->pg_which==PAGE_PALETTE_RESET) saved=user_base_row();
 #endif
   u8 top= S->pg_val>5? S->pg_val-5 : 0;            /* D024: 6 rows visible, the list scrolls with the selection */
   if (n>top+6) n=top+6;
@@ -2161,7 +2160,7 @@ __attribute__((minsize)) static u32 bs_key(u32 ctx){
       return 1;
     }
     if (S->pg_which==PAGE_PALETTE_RESET){
-      u8 base=S->pg_val;
+      u8 base=PALETTE_IDS[S->pg_val];
       if (!palette_save(base,1,0)){
         S->pg_changed=2;
         if (S->pg_ov) WM_Invalidate(S->pg_ov);
@@ -2202,7 +2201,7 @@ __attribute__((minsize)) static u32 bs_key(u32 ctx){
     if (S->pg_which==PAGE_SWATCHES){
       u8 role=S->palette_role, value=S->pg_val;
       if (value || S->palette_is_user){
-        if (!S->palette_have) S->palette_base=custom_preset();
+        if (!S->palette_have) S->palette_base=PALETTE_IDS[custom_preset()];
         S->palette_is_user=S->palette_have=1;
         S->palette_colors[role]=value;
         S->palette_enabled=(u16)((S->palette_enabled&~(1u<<role))|((value!=0)<<role));
@@ -2256,7 +2255,7 @@ __attribute__((minsize)) static u32 pg_module(u32 ctx,u32 parent,u32 ev,u32 whic
     S->pg_ctx=ctx; S->pg_changed=0; S->pg_val= which==4? S->sk_hide : which==3? S->pd_idx : which==2? S->theme : which? (u8)S->ptt_on : bs_current();
 #ifdef TEMPEST_CUSTOM_THEME
     if (which==PAGE_CUSTOM) S->pg_val=0;
-    if (which==PAGE_PALETTE_RESET) S->pg_val=S->palette_have? S->palette_base : custom_preset();
+    if (which==PAGE_PALETTE_RESET) S->pg_val=user_base_row();
     if (which==PAGE_PALETTE) S->pg_val=S->palette_row;
     if (which==PAGE_SWATCHES) S->pg_val=S->palette_is_user? S->palette_colors[S->palette_role] : 0;
     if (which==PAGE_LED_SWATCHES) S->pg_val=S->custom_led_color;
