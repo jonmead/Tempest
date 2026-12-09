@@ -29,16 +29,22 @@ if v3: print('   3-VFO build sites (checked by tools/vfo3):',[hex(s) for s,n in 
 code_sites=[(s,n) for s,n in sites if not (T2<=s<T2E) and (s,n) not in v3]
 NEW9=(0x14860,0x1930e,0x192fe,0x15920,0x15944,0x159ea,0x159fa,0x15a84,0x15aa2,0x1d31c,0x1d3d0,0x1d55c,0x368d0,0x367a6,0x383de,0x1c518,0x1c53c,0x1c5e0,0x1c5f0,0x1c678,0x1c696,0x1c6c6,0x1c6ce,0x367a4,0x36906,0x1b572,0x1b59e,0x14fe2,0x45c50,0x364c8,0x38492,0x384a8,0x16c28)   # D034 # display cycle hook, D003, D006 key-lock sites, D008 3-VFO create, D020 palette, D024 Mmi queue receive (PTT Delay), D025 PTT handler exit
 NEW9+=(0x184ae,0x1889f,0x1899a,0x18ac8,0x18b88,0x18c8a,0x19108,0x1ab32,0x1abf3,0x15190,0x2baba,0x2bade,0x2bb34,0x38074,0x105d4,0x16ff4,0x16ffc,0x17296,0x16e10,0x40c80,0x5a49c,0x15ebd)   # D054 Radio Information date, D047 1-VFO card y16, D044 dialog hook, P003 VFO names, D040 V3 list row, D029 2-VFO always A/B (build_vfo3), D018/D019 4-decimal freq (build_vfo3), D010+ logo (build_logo)
+patch_sites=code_sites
 if 'custom_systick_glue' in SYM:
-    NEW9+=(0x403c,0x34aa6,0x34ac4,0x34af0,0x34afe,0x34b1c,0x3966e,0x1c1d0,0x45208,0x485ce,0x67bdc)
+    NEW9+=(0x403c,0x34aa6,0x34ac4,0x34af0,0x34afe,0x34b1c,0x3966e,0x44be6,0x45208,0x485ce,0x53e78,0x67bdc)
+    # The low byte can match stock depending on the callback's link address.
+    status_ptr=0x1c1d0
+    check('status callback pointer targets the Custom hook',
+          struct.unpack_from('<I',img,status_ptr-B)[0]==SYM['custom_status_cb']|1)
+    patch_sites=[(s,n) for s,n in code_sites if not status_ptr<=s<s+n<=status_ptr+4]
 if 'custom_font_glue' in SYM:
     NEW9+=(0x401ba,0x401f0,0x402fc)
-if 'custom_verdana_face_glue' in SYM:
+if 'custom_typeface_glue' in SYM:
     NEW9+=(0x42be0,)
 OLD=(0x101e6,0xad52,0xb3f8,0x14aec,0x38840,0x38a4c,0x3b862,0xfdb8,0x1001e,0xfc88,0x39ab8,0x15e8d)
 print('   code sites:',[hex(s) for s,n in code_sites])
 check('only the 11 scope patch sites + version string + the 13 build-9 sites (green panel, Radio Setting item 15, Key Function Select, side key) + D003 PTT + Key Function item 4 + D006 key-lock + D008 3-VFO create sites changed outside the two-VFO dialog template',
-      all(any(s<=e<s+n for s,n in code_sites) for e in OLD+NEW9) and all(any(s<=e<s+n for e in OLD+NEW9) for s,n in code_sites))
+      all(any(s<=e<s+n for s,n in patch_sites) for e in OLD+NEW9) and all(any(s<=e<s+n for e in OLD+NEW9) for s,n in patch_sites))
 def tpl(buf):
     return {struct.unpack_from('<H',buf,T2-B+i*28+8)[0]:struct.unpack_from('<hhhh',buf,T2-B+i*28+10) for i in range(33)}
 t0,t1=tpl(base),tpl(img)
@@ -99,6 +105,9 @@ for a,n in ((0x42ba6,'color'),(0x42be0,'font'),(0x42cd4,'tmode'),(0x41ae8,'fill'
             (0x48f98,'create'),(0x2b670,'popup'),(0x493cc,'dlgitem'),(0x406f0,'lock'),(0x4079c,'unlock'),(0x498c0,'inval'),(0x49108,'defproc'),(0x146e4,'maindlg'),(0x4a15c,'delete')):
     hook=mu.hook_add(UC_HOOK_CODE,h_gui(n),begin=a,end=a)
     if n=='color': color_hook=hook
+    if n=='font': font_hook=hook
+    if n=='dlgitem': dlgitem_hook=hook
+    if n=='lock': lock_hook=hook
 STOP=0x7fff0
 SP0=0x2001a000
 def call(fn,*args,regs=None):
@@ -123,12 +132,18 @@ SETB=0x20006000; mu.mem_write(SETB,bytes(0x60)); mu.mem_write(SETB+0x49,bytes([0
 mu.mem_write(RADIO+0x28,struct.pack('<I',SETB))
 ee=[]
 reject_palette_write=[]
+reject_reset_options=[]
 def h_ee(uc,a,sz,u):
     address,flags,source,count=(r('R0'),r('R1'),r('R2'),r('R3'))
     data=bytes(uc.mem_read(source,max(1,count)))
     ee.append((address,flags,source,count,data))
-    if address in (0xd900,0xd980):
+    if address in range(0xd900,0xdd00,128):
         if reject_palette_write:
+            ret(uc,0)
+            return
+        EE.update({address+i:x for i,x in enumerate(data)})
+    elif address==0xfe and count==2:
+        if reject_reset_options:
             ret(uc,0)
             return
         EE.update({address+i:x for i,x in enumerate(data)})
@@ -881,9 +896,9 @@ check('P003: channel list VFO row names come from vfo_name (bl at 0x16e10), not 
 if 'custom_systick_glue' in SYM:
     print('--- Custom theme ---')
     has_font='custom_font_glue' in SYM
-    verdana='custom_verdana_draw' in SYM
-    digits_bank=0x7b300 if verdana else 0x7b200
-    native_font=has_font and struct.unpack('<I',rd(digits_bank+4,4))[0]<=16
+    native_font=has_font and struct.unpack('<I',rd(0x7bc04,4))[0]<=16
+    typeface='custom_typeface_glue' in SYM
+    typeface_faces={}
 
     def theme_settings(span_byte, custom_byte, scan_byte=0xff):
         EE[0xfc]=span_byte
@@ -896,10 +911,11 @@ if 'custom_systick_glue' in SYM:
     theme_settings(0xff,0xff)
     call(SYM['th_map'],0xffffffff,1)
     check('Custom reinitializes RAM left by an earlier build and treats erased EEPROM as Stock',
-          rd(S,4)==struct.pack('<I',0x5043000c) and r('R0')==0xffffffff)
+          rd(S,4)==struct.pack('<I',0x5043000e) and r('R0')==0xffffffff)
 
     if has_font:
-        first,last,alternate=struct.unpack('<III',rd(digits_bank+8,12))
+        bank=0x7bc00
+        first,last,alternate=struct.unpack('<III',rd(bank+8,12))
         offset=0
         glyph=first+offset
         bitmap_size=40 if native_font else 8
@@ -914,74 +930,41 @@ if 'custom_systick_glue' in SYM:
         if native_font:
             check('native numerals leave letters, periods and small labels in their stock banks',
                   all(bitmap_ptr(0x60,0xc3,a)==a for a in (0x67c1c,0x6bc48,0x6be00,0x6dcdc)))
-        if verdana:
+        if typeface:
+            check('The complete typeface bank contains four proportional faces',
+                  rd(0x7c200,8)==struct.pack('<4sI',b'TPF1',4))
+            typeface_faces=dict(struct.iter_unpack('<II',rd(0x7c208,32)))
             theme_settings(0x60,0xc3,0x82)
-            v_first,v_last,v_alt=struct.unpack('<III',rd(0x7b900+8,12))
-            call(SYM['custom_font_bitmap'],v_first)
-            check('Verdana has an independent bitmap bank and still uses Stock for 8 px labels',r('R0')==v_alt)
-            call(SYM['custom_font_bitmap'],0x67c1c)
-            check('8 px renderer retains Stock spacing and glyphs with Verdana enabled',r('R0')==0x67c1c)
-            call(SYM['custom_verdana_face'],0x69558)
-            check('Verdana soft keys select the proportional menu face',r('R0')==0x6b020)
+            for original,face in typeface_faces.items():
+                call(SYM['custom_typeface_face'],original)
+                check(f'emWin selects the complete face for {original:#x}',r('R0')==face and rd(face,28)==rd(original,28))
+                props,=struct.unpack('<I',rd(face+28,4))
+                low,high,table,tail=struct.unpack('<HHII',rd(props,12))
+                def entry(char): return struct.unpack('<4BI',rd(table+8*(ord(char)-low),8))
+                letters_and_digits='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+                check('Every letter and digit in the face has a one-bit glyph in the alternate bank',
+                      (low,high)==(0x20,0x7e) and rd(original+28,4)==struct.pack('<I',tail) and
+                      all(0x7c200<=entry(c)[4]<B+len(img) for c in letters_and_digits))
+                check('Digits share one advance while narrow and wide letters have their own',
+                      len({entry(c)[1] for c in '0123456789'})==1 and entry('I')[1]<entry('W')[1])
+            for compact in (0x68928,0x6a580,0x69558):
+                call(SYM['custom_typeface_face'],compact)
+                check(f'Small text and soft-key face {compact:#x} keeps its native descriptor',r('R0')==compact)
+            call(SYM['custom_font_bitmap'],glyph)
+            check('Selecting the complete face disables the radio-digits bitmap substitution',r('R0')==glyph)
             theme_settings(0x60,0xc7,0x82)
-            call(SYM['custom_verdana_face'],0x69558)
-            check('Stock font retains the original soft-key face',r('R0')==0x69558)
+            call(SYM['custom_typeface_face'],typeface_faces[0x6b020])
+            check('Switching to Stock restores the original face descriptor',r('R0')==0x6b020)
         theme_settings(0x60,0xc3)
         draws=[]
         def draw_bitmap(uc,a,size,user):
-            args=struct.unpack('<6I',rd(r('SP'),24))
-            bitmap=rd(args[4],r('R3')*args[3]) if verdana and args[3]<=2 else b''
-            draws.append(([r(f'R{i}') for i in range(4)],args,bitmap))
+            draws.append(([r(f'R{i}') for i in range(4)], r('SP'), struct.unpack('<6I',rd(r('SP'),24))))
             ret(uc,0)
         h=mu.hook_add(UC_HOOK_CODE,draw_bitmap,begin=0x45744,end=0x45744)
         mu.mem_write(SP0,struct.pack('<6I',5,6,7,8,glyph,10))
         call(SYM['custom_font_glue'],1,2,3,4)
         check('font hook forwards registers and stack to emWin, substituting only the glyph pointer',
-              len(draws)==1 and draws[0][:2]==([1,2,3,4],(5,6,7,8,alternate+offset,10)) and r('SP')==SP0)
-        if verdana:
-            font_map=struct.unpack('<I',rd(0x6b020+28,4))[0]
-            first_char,_,glyph_table=struct.unpack('<HHI',rd(font_map,8))
-            w,_,stride,_,menu_glyph=struct.unpack('<4BI',rd(glyph_table+8*(ord('S')-first_char),8))
-            magic,aa_first,aa_end=struct.unpack('<III',rd(0x7f000,12))
-            assert magic==0x31414656 and aa_first<=menu_glyph<aa_end
-            coverage=rd(0x7f00c+2*(menu_glyph-aa_first),32*stride)
-            ctx=0x2000f000
-            ctx_ptr=0x1fffabcc
-            old_ctx=rd(ctx_ptr,4)
-            mu.mem_write(ctx_ptr,struct.pack('<I',ctx))
-            mu.mem_write(ctx+0x10,bytes([2]))
-            mu.mem_write(ctx+0x30,struct.pack('<I',0xffd0e0f0))
-            theme_settings(0x60,0xc3,0x82)
-            edges=[]
-            def alpha_pixel(uc,a,size,user):
-                edges.append((r('R0'),r('R1'),r('R2'),r('R3')))
-                ret(uc,0)
-            alpha=mu.hook_add(UC_HOOK_CODE,alpha_pixel,begin=0x447f8,end=0x447f8)
-            solid=bytearray(16*stride)
-            expected=[]
-            for row in range(16):
-                for col in range(w):
-                    channel=(coverage[2*row*stride+col//4]>>(6-2*(col%4)))&3
-                    if channel==3:
-                        solid[row*stride+col//8]|=0x80>>(col%8)
-                    elif channel:
-                        expected.append((2+col,3+row,85*channel,0xd0e0f0))
-            args=(1,1,1,stride,menu_glyph,0x20005000)
-            draws.clear()
-            mu.mem_write(SP0,struct.pack('<6I',*args))
-            call(SYM['custom_font_glue'],2,3,w,16)
-            check('Verdana menu glyph paints solid stems and both grayscale edge levels',
-                  len(draws)==1 and draws[0][0]==[2,3,w,16] and draws[0][1][-1]==args[-1] and
-                  draws[0][2]==solid and edges==expected and {p[2] for p in edges}=={85,170} and r('SP')==SP0)
-            edges.clear()
-            draws.clear()
-            mu.mem_write(ctx+0x10,bytes([1]))
-            mu.mem_write(SP0,struct.pack('<6I',*args))
-            call(SYM['custom_font_glue'],2,3,w,16)
-            check('Verdana XOR text still uses the normal one-bit path',
-                  not edges and len(draws)==1 and draws[0][1][4]!=menu_glyph and bool(draws[0][2]))
-            mu.hook_del(alpha)
-            mu.mem_write(ctx_ptr,old_ctx)
+              draws==[([1,2,3,4], SP0, (5,6,7,8,alternate+offset,10))])
         mu.hook_del(h)
     else:
         check('Custom uses the stock renderer and stock bitmap range',
@@ -1006,7 +989,7 @@ if 'custom_systick_glue' in SYM:
     theme_settings(0x60,0xff)
     _,labels,_=paint(SYM['bs_list_cb'],0x777,140,94)
     check('fresh Custom profile defaults to Stock, the meter, dim blink and Stock scan speed',
-          [item[0] for item in labels]==[b'Palette',b'S-meter: On',b'Scan LED: Dim blink',b'Scan speed: Stock',b'LED color',b'Minimal view'])
+          [item[0] for item in labels]==[b'Palette (Stock)',b'S-meter: On',b'Scan LED: Dim blink',b'Scan speed: Stock',b'Scan LED color',b'Minimal view'])
     theme_settings(0x60,0xbb)
     _,labels,_=paint(SYM['bs_list_cb'],0x777,140,94)
     check('legacy settings preserve the meter and LED choices', [item[0] for item in labels][1:3]==[b'S-meter: Off',b'Scan LED: Dim blink'])
@@ -1034,6 +1017,8 @@ if 'custom_systick_glue' in SYM:
     created=[]
     closes=[]
     parents=[]
+    softkeys=[]
+    headings=[]
     parent_entry=0x7fff4
     next_windows=iter(range(0x601,0x640))
     clients={w:w+0x100 for w in range(0x601,0x640)}
@@ -1049,10 +1034,17 @@ if 'custom_systick_glue' in SYM:
     def return_to_radio_settings(uc,a,size,user):
         parents.append((r('R0'),r('R1'),r('R2'),r('R3')))
         ret(uc,0)
+    def set_softkey(uc,a,size,user):
+        if a==0x44fc4 or r('R1')==0x50:
+            softkeys.append(rd(r('R2'),24).split(b'\0')[0])
+        elif r('R1')==0xa0:
+            headings.append(rd(r('R2'),24).split(b'\0')[0])
+        ret(uc,0)
     for addr,handler in ((0x40c80,create_page),(0x4939e,client_handle),
-                         (0x49c4a,send_page_msg),(parent_entry,return_to_radio_settings)):
+                         (0x49c4a,send_page_msg),(parent_entry,return_to_radio_settings),
+                         (0x44ad0,set_softkey),(0x44fc4,set_softkey)):
         mu.hook_add(UC_HOOK_CODE,handler,begin=addr,end=addr)
-    for addr in (0x493b4,0x41a00,0x45110,0x44f58,0x44ad0,0x4791a,0x478e4,0x47948,0x479f8,0x44f0e):
+    for addr in (0x493b4,0x41a00,0x45110,0x44f58,0x4791a,0x478e4,0x47948,0x479f8,0x44f0e):
         mu.hook_add(UC_HOOK_CODE,h_gui('menu-widget'),begin=addr,end=addr)
     def page_msg(event,client):
         mu.mem_write(msg,struct.pack('<iIII',event,client,0,0))
@@ -1063,7 +1055,6 @@ if 'custom_systick_glue' in SYM:
         return r('R0')
     call(SYM['th_module'],RAW,parent_entry|1,1,0)
     page_msg(0x1d,0x701)
-    mu.mem_write(PG_VAL,b'\4')
     check('Menu opens Custom settings from Theme',
           menu_key(4)==1 and created==[0x601,0x602] and rd(PG_WHICH,1)==b'\5')
     page_msg(0x1d,0x702)
@@ -1080,16 +1071,15 @@ if 'custom_systick_glue' in SYM:
     theme_settings(0x60,0xc0)
     call(SYM['th_module'],RAW,parent_entry|1,1,0)
     page_msg(0x1d,0x704)
-    mu.mem_write(PG_VAL,b'\4')
     menu_key(4)
     page_msg(0x1d,0x705)
     menu_key(4)
     page_msg(0x1d,0x706)
     rects,labels,inside=paint(SYM['bs_list_cb'],0x888,140,94)
     check('Palette opens the role list and paints role swatches',
-          rd(PG_WHICH,1)==b'\6' and [item[0] for item in labels][:4]==[b'Preset: Stock',b'Background',b'Primary text',b'Secondary text']
+          rd(PG_WHICH,1)==b'\6' and [item[0] for item in labels][:5]==[b'Preset: Stock',b'Reset theme to...',b'Background',b'Primary text',b'Secondary text']
           and inside and len(rects)>=10)
-    mu.mem_write(PG_VAL,b'\1')
+    mu.mem_write(PG_VAL,b'\2')
     menu_key(4)
     page_msg(0x1d,0x707)
     page_msg(0xb,0x706)
@@ -1097,11 +1087,18 @@ if 'custom_systick_glue' in SYM:
     check('a color role opens a 30-cell grid with a preset fallback',
           rd(PG_WHICH,1)==b'\7' and b'Preset default' in [item[0] for item in labels] and inside and len(rects)>=61)
     mu.mem_write(PG_VAL,b'\7')
+    reject_palette_write.append(True)
+    menu_key(4)
+    reject_palette_write.clear()
+    call(SYM['th_map'],0xffffffff,1)
+    check('a rejected swatch keeps the previous color and leaves the picker open',
+          r('R0')==0xffffffff and rd(PG_WHICH,1)==b'\7' and
+          b'Could not save palette' in [item[0] for item in paint(SYM['bs_list_cb'],0x889,140,94)[1]])
     menu_key(4)
     page_msg(0x1d,0x708)
     call(SYM['th_map'],0xffffffff,1)
     check('selecting a swatch updates Custom and returns to the same role',
-          rd(PG_WHICH,1)==b'\6' and rd(PG_VAL,1)==b'\1' and r('R0')&0xf8fcf8==0x183c88)
+          rd(PG_WHICH,1)==b'\6' and rd(PG_VAL,1)==b'\2' and r('R0')&0xf8fcf8==0x183c88)
     theme_settings(0x00,0xc0)
     call(SYM['th_map'],0xffffffff,1)
     check('palette overrides are isolated from the Stock theme',r('R0')==0xffffffff)
@@ -1120,8 +1117,8 @@ if 'custom_systick_glue' in SYM:
     menu_key(4)
     page_msg(0x1d,0x70c)
     rects,labels,inside=paint(SYM['bs_list_cb'],0x889,140,94)
-    check('scan LED picker opens with five usable color swatches',rd(PG_WHICH,1)==b'\x08' and
-          inside and len(rects)==12 and b'Green' in [x[0] for x in labels])
+    check('Scan LED color opens a picker with five usable color swatches',rd(PG_WHICH,1)==b'\x08' and
+          headings[-1]==b'Scan LED color' and inside and len(rects)==12 and b'Green' in [x[0] for x in labels])
     ee.clear()
     mu.mem_write(PG_VAL,b'\2')
     menu_key(4)
@@ -1134,7 +1131,7 @@ if 'custom_systick_glue' in SYM:
     menu_key(4)
     page_msg(0x1d,0x70e)
     def swatch(role,color,client):
-        mu.mem_write(PG_VAL,bytes([role]))
+        mu.mem_write(PG_VAL,bytes([role+1]))
         menu_key(4)
         page_msg(0x1d,client)
         mu.mem_write(PG_VAL,bytes([color]))
@@ -1156,8 +1153,12 @@ if 'custom_systick_glue' in SYM:
     menu_key(4)
     call(SYM['th_map'],0xff1e3c8c,1)
     check('a named preset suspends User overrides',r('R0')==0xff1e3c8c)
-    for _ in range(7):
+    ee.clear()
+    for _ in range(6):
         menu_key(4)
+    check('cycling between presets writes only the settings byte while retaining User swatches',
+          [entry[0] for entry in ee]==[0xfe]*6)
+    menu_key(4)
     call(SYM['th_map'],0xff1e3c8c,1)
     check('cycling back to User restores the saved swatches',r('R0')&0xf8fcf8==0x00b0e8)
     theme_settings(0x60,0xc0)
@@ -1284,14 +1285,15 @@ if 'custom_systick_glue' in SYM:
         theme_settings(0x60,0xc8)
         compact=panel_geometry(address,count)
         check(f'{count} VFO layout reclaims the RX strip and leaves a gap between inset cards',
-              normal[0][1]==19 and compact[0][1]==3 and sum(compact[-1][1::2])==sum(normal[-1][1::2]) and
-              all(x==3 and w==152 for layout in (normal,compact) for x,_,w,_ in layout) and
-              all(y+h+5==next_y for (_,y,_,h),(_,next_y,_,_) in zip(compact,compact[1:])))
+              normal[0][1]==20 and compact[0][1]==4 and sum(compact[-1][1::2])==sum(normal[-1][1::2]) and
+              all(x==5 and w==148 for layout in (normal,compact) for x,_,w,_ in layout) and
+              all(y+h+3==next_y for layout in (normal,compact) for (_,y,_,h),(_,next_y,_,_) in zip(layout,layout[1:])))
         tpl=r('R0')
-        widgets=[struct.unpack('<hhhh',rd(tpl+(3+13*slot+k)*28+10,8))
-                 for slot in range(count) for k in range(12)]
-        check(f'{count} VFO layout keeps visible widgets inside the card margins',
-              all(3<x and w>0 and x+w<=153 for x,_,w,_ in widgets if x<160))
+        for slot,(_,top,_,height) in enumerate(compact):
+            widgets=[struct.unpack('<hhhh',rd(tpl+(3+13*slot+k)*28+10,8)) for k in range(12)]
+            check(f'{count} VFO card {slot+1} keeps visible widgets inside its padded bounds',
+                  all(5<x and w>0 and x+w<=151 and top<y and y+h<top+height
+                      for x,y,w,h in widgets if x<160))
         check(f'{count} VFO main screen parks its soft keys while User hides them',
               all(struct.unpack('<h',rd(r('R0')+(5+13*count-3+i)*28+12,2))[0]>112 for i in range(3)))
 
@@ -1310,6 +1312,78 @@ if 'custom_systick_glue' in SYM:
     gui.clear()
     call(SYM['dlg_hook'],msg)
     current_meter=[g[1] for g in gui if g[0]=='create'][0]
+    name_buf,name_rect=0x20009000,0x20009040
+    name_widget=0x823
+    active_font=[0x6edc0]
+    stock_draws=[]
+
+    def name_font(uc,a,size,user):
+        previous=active_font[0]
+        if r('R0'): active_font[0]=r('R0')
+        ret(uc,previous)
+
+    def name_advance(uc,a,size,user):
+        info,=struct.unpack('<I',rd(active_font[0]+28,4))
+        low,high,table,_=struct.unpack('<HHII',rd(info,12))
+        char=r('R0')
+        ret(uc,rd(table+8*(char-low)+1,1)[0] if low<=char<=high else 0)
+
+    def next_name_char(uc,a,size,user):
+        src=r('R0')
+        ptr,=struct.unpack('<I',rd(src,4))
+        uc.mem_write(src,struct.pack('<I',ptr+1))
+        ret(uc,rd(ptr,1)[0])
+
+    def paint_name_widget(uc,a,size,user):
+        for i,value in enumerate((name_buf,name_rect,14,0)):
+            uc.reg_write(UC_ARM_REG_R0+i,value)
+        uc.reg_write(UC_ARM_REG_PC,SYM['custom_vfo_name_draw']|1)
+
+    def stock_name_draw(uc,a,size,user):
+        stock_draws.append(rd(r('R0'),36).split(b'\0')[0])
+        ret(uc)
+
+    def name_item(uc,a,size,user):
+        ret(uc,name_widget if r('R1')==0x823 else 0)
+
+    mu.hook_del(font_hook)
+    mu.hook_del(dlgitem_hook)
+    hooks=[mu.hook_add(UC_HOOK_CODE,fn,begin=a,end=a) for a,fn in (
+        (0x42be0,name_font),(0x41d10,name_advance),(0x43010,next_name_char),
+        (0x53e08,paint_name_widget),(0x4138c,stock_name_draw),(0x493cc,name_item),
+    )]
+
+    def name_lines(label,options=0x83,widget=name_widget):
+        theme_settings(0x60,0xc0,options)
+        active_font[0]=typeface_faces.get(0x6edc0,0x6edc0) if options&2 else 0x6edc0
+        call(SYM['sk_tpl'],0x5a454,18)
+        _,_,w,h=struct.unpack('<hhhh',rd(r('R0')+7*28+10,8))
+        mu.mem_write(name_rect,struct.pack('<hhhh',0,0,w-1,h-1))
+        mu.mem_write(name_buf,label.ljust(36,b'\0'))
+        stock_draws.clear()
+        gui.clear()
+        call(SYM['custom_status_text'],widget)
+        return [args for kind,args in gui if kind=='text']
+
+    long_name=b'WWWWWW WWWWW'
+    lines=name_lines(long_name)
+    check('single VFO wraps a long channel name at the word boundary using the large face',
+          [p[0] for p in lines]==[b'WWWWWW',b'WWWWW'] and not stock_draws and
+          all(p[2]==2 and p[1][3]-p[1][1]+1==24 for p in lines) and
+          active_font[0]==typeface_faces.get(0x6edc0,0x6edc0))
+    lines=name_lines(long_name,options=0x82)
+    check('single VFO also wraps the channel name with the metadata rows visible',
+          [p[0] for p in lines]==[b'WWWWWW',b'WWWWW'] and not stock_draws)
+    lines=name_lines(b'WWWWWWWWWWWW')
+    check('an overwide channel name without spaces breaks between letters',
+          [p[0] for p in lines]==[b'WWWWWW',b'WWWWWW'] and not stock_draws)
+    check('a short name still uses the stock one-line painter',
+          not name_lines(b'FIRE') and stock_draws==[b'FIRE'])
+    check('other widgets keep their own stock text behavior',
+          not name_lines(b'HARVARD FIRE',widget=0x824) and stock_draws==[b'HARVARD FIRE'])
+    for hook in hooks: mu.hook_del(hook)
+    mu.hook_add(UC_HOOK_CODE,h_gui('font'),begin=0x42be0,end=0x42be0)
+    dlgitem_hook=mu.hook_add(UC_HOOK_CODE,h_gui('dlgitem'),begin=0x493cc,end=0x493cc)
     cb_meter=current_meter[6]
     meter_win=st()['hm']
     mu.mem_write(RADIO+0xc,b'\x01\0')
@@ -1353,7 +1427,7 @@ if 'custom_systick_glue' in SYM:
         theme_settings(0x60,0xd3,pref)
         led_events.clear()
         samples=[]
-        for i in range(53):
+        for i in range(105):
             counts=[0,0]
             for _ in range(16):
                 call(SYM['custom_systick'])
@@ -1367,12 +1441,12 @@ if 'custom_systick_glue' in SYM:
     fast_green=blink_samples(0x84)
     amber=blink_samples(0x90)
     red=blink_samples(0xa0)
-    check('the blink stays on for 26 factory callbacks and off for 26, with about half LED duty',
-          green[:26]==[(0,8)]*26 and green[26:52]==[(0,0)]*26 and green[52]==(0,8))
+    check('Dim blink uses 52 callbacks per half-cycle and quarter LED duty',
+          green[:52]==[(0,4)]*52 and green[52:104]==[(0,0)]*52 and green[104]==(0,4))
     check('the LED blink timing is independent of Fast scan', green==fast_green)
     check('red uses PA9 and amber mixes both LED channels without changing the blink phase',
-          red[:26]==[(8,0)]*26 and amber[:26]==[(4,4)]*26 and
-          red[26:52]==amber[26:52]==[(0,0)]*26)
+          red[:52]==[(4,0)]*52 and amber[:52]==[(2,2)]*52 and
+          red[52:104]==amber[52:104]==[(0,0)]*52)
     mu.mem_write(RX,b'\1')
     call(SYM['custom_systick'])
     led_events.clear()
@@ -1415,23 +1489,44 @@ if 'custom_systick_glue' in SYM:
     def last_label():
         return paint(SYM['bs_list_cb'],0x888,140,94)[1][-1][0]
 
+    def first_label():
+        return paint(SYM['bs_list_cb'],0x888,140,94)[1][0][0]
+
     def menu_color():
         call(SYM['th_map'],0xff1e3c8c,1)
         return r('R0')&0xf8fcf8
 
     theme_settings(0x60,0xcc,0x91)
     call(SYM['rs_tables'])
-    names=struct.unpack('<2I',rd(0x2001D600+15*4,8))
-    module=struct.unpack('<I',rd(0x2001D650+16*12+8,4))[0]
-    check('Radio Setting inserts Reset theme to... directly after Theme',
-          rd(names[0],6)==b'Theme\0' and rd(names[1],18)==b'Reset theme to...\0' and
-          module==SYM['reset_theme_module']|1 and rd(0x15944,2)==bytes.fromhex('112c'))
+    names=struct.unpack('<2I',rd(0x2001D600+14*4,8))
+    check('The last Radio Setting rows are Band Scope and Theme',
+          rd(names[0],11)==b'Band Scope\0' and rd(names[1],6)==b'Theme\0' and
+          rd(0x15944,2)==bytes.fromhex('102c'))
+
+    def open_user_settings():
+        call(SYM['th_module'],RAW,parent_entry|1,1,0)
+        active_menu_init()
+        menu_key(4)
+        active_menu_init()
+
+    open_user_settings()
+    menu_key(4)
+    active_menu_init()
+    for _ in range(8):
+        if first_label()==b'Dracula': break
+        menu_key(4)
+    menu_key(5)
+    active_menu_init()
+    check('User settings shows the selected Dracula palette',first_label()==b'Palette (Dracula)')
+    menu_key(4)
+    active_menu_init()
     original_color=menu_color()
     ee.clear()
     parents.clear()
 
     def open_reset():
-        call(SYM['reset_theme_module'],RAW,parent_entry|1,1,0)
+        mu.mem_write(PG_VAL,b'\1')
+        menu_key(4)
         active_menu_init()
 
     open_reset()
@@ -1444,8 +1539,9 @@ if 'custom_systick_glue' in SYM:
     page_msg(0x403,created[-1]+0x100)
     check('the reset picker wraps from Paper to Stock',rd(PG_VAL,1)==bytes(1))
     menu_key(5)
-    check('Exit cancels the reset and returns to Radio Setting',
-          parents==[(RAW,0,3,0)] and original_color==menu_color() and not ee)
+    active_menu_init()
+    check('Exit cancels the reset and returns to the same Palette row',
+          rd(PG_WHICH,1)==b'\6' and rd(PG_VAL,1)==b'\1' and not parents and original_color==menu_color() and not ee)
 
     open_reset()
     mu.mem_write(PG_VAL,bytes([6]))
@@ -1458,19 +1554,19 @@ if 'custom_systick_glue' in SYM:
           any(item[0]==b'Could not save palette' for item in labels))
     ee.clear()
     menu_key(4)
+    active_menu_init()
     check('Reset replaces User colors without saving unrelated options',
           len(ee)==1 and ee[0][0] in (0xd900,0xd980) and
           ee[0][4][:4]==b'TMP1' and ee[0][4][5:7]==bytes([8,1]) and not any(ee[0][4][7:-2]))
+    check('A successful reset returns to Palette with User selected',rd(PG_WHICH,1)==b'\6' and first_label()==b'User')
     for _ in range(2):
         call(SYM['th_map'],0xffffffff,1)
         check('User uses the Paper palette after reset or reload',r('R0')&0xf8fcf8==0xf8f0e0)
         theme_settings(0x60,0xcc,0x91)
 
-    call(SYM['th_module'],RAW,parent_entry|1,1,0)
+    menu_key(5)
     active_menu_init()
-    mu.mem_write(PG_VAL,b'\4')
-    menu_key(4)
-    active_menu_init()
+    check('User settings shows User after resetting the custom colors',first_label()==b'Palette (User)')
     take_row=7 if has_font else 6
     for row, label in ((take_row,b'RX/TX screen: Off'),(take_row+1,b'Main soft keys: Hide'),
                        (take_row+2,b'VFO cards: Floating')):
@@ -1514,5 +1610,162 @@ if 'custom_systick_glue' in SYM:
     call(SYM['scope_tick'],RADIO)
     check('the overlay closes and exposes the standby screen after activity',
           rd(S+552,4)==bytes(4) and any(g[0]=='delete' and g[1][0]==activity_handle for g in gui))
+
+    # Exercise Tactical through the User palette, with a real inset card rect.
+    open_user_settings()
+    menu_key(4)
+    active_menu_init()
+    for _ in range(8):
+        if first_label()==b'Preset: Tactical': break
+        menu_key(4)
+    check('Tactical is selected inside the User palette',first_label()==b'Preset: Tactical')
+    card_handle,card_ptr,stock_paint=0x965,0x20009200,0x7ffe8
+    mu.mem_write(card_ptr,struct.pack('<hhhh',5,21,152,88))
+    mu.mem_write(card_ptr+0x38,struct.pack('<I',0xff0000ff))
+    stock_calls=[]
+    def card_item(uc,a,size,user): ret(uc,card_handle if r('R1')==0x85b else 0)
+    def card_lock(uc,a,size,user): ret(uc,card_ptr if r('R0')==card_handle else 0)
+    def stock_header(uc,a,size,user):
+        stock_calls.append(r('R0'))
+        ret(uc,0)
+    mu.hook_del(dlgitem_hook)
+    mu.hook_del(lock_hook)
+    card_hooks=[mu.hook_add(UC_HOOK_CODE,fn,begin=pc,end=pc) for pc,fn in (
+        (0x493cc,card_item),(0x406f0,card_lock),(stock_paint,stock_header))]
+    gui.clear()
+    call(SYM['custom_card_paint_glue'],regs={UC_ARM_REG_R4:stock_paint|1,UC_ARM_REG_R5:card_handle})
+    check('Tactical floating card paints its exact inset bounds without the stock bevel',
+          not stock_calls and ('fill',[0,0,147,67]) in gui and
+          any(kind=='color' and args[0]==0xfe0000ff for kind,args in gui))
+    call(SYM['custom_card_paint_glue'],regs={UC_ARM_REG_R4:stock_paint|1,UC_ARM_REG_R5:card_handle+1})
+    check('Tactical leaves other header widgets on the stock painter',stock_calls==[card_handle+1])
+    for hook in card_hooks: mu.hook_del(hook)
+    mu.hook_add(UC_HOOK_CODE,h_gui('dlgitem'),begin=0x493cc,end=0x493cc)
+    mu.hook_add(UC_HOOK_CODE,h_gui('lock'),begin=0x406f0,end=0x406f0)
+
+    def labels_on_page():
+        return [item[0] for item in paint(SYM['bs_list_cb'],0x888,140,94)[1]]
+
+    theme_settings(0x20,0xc0)
+    call(SYM['th_module'],RAW,parent_entry|1,1,0)
+    active_menu_init()
+    check('An active theme opens with a Customize soft key',softkeys[-2:]==[b'Customize',b'Exit'])
+    page_msg(0x403,created[-1]+0x100)
+    check('An inactive theme offers Select',rd(PG_VAL,1)==b'\2' and softkeys[-1]==b'Select')
+    menu_key(4)
+    check('Selecting Tactical stays in Theme and changes Select to Customize',
+          rd(PG_WHICH,1)==b'\2' and softkeys[-1]==b'Customize')
+    menu_key(4)
+    active_menu_init()
+    check('Customize opens Tactical settings with its own defaults',
+          labels_on_page()[:3]==[b'Palette (Tactical)',b'S-meter: On',b'Scan LED: Stock'])
+    mu.mem_write(PG_VAL,b'\1')
+    ee.clear()
+    menu_key(4)
+    check('Tactical saves its toggle to a dedicated profile record',
+          b'S-meter: Off' in labels_on_page() and len(ee)==1 and ee[0][0] in (0xdc00,0xdc80) and ee[0][4][:4]==b'PRF1')
+    mu.mem_write(PG_VAL,b'\0')
+    menu_key(4)
+    active_menu_init()
+    check('Tactical has its own color-role list',first_label()==b'Background')
+    menu_key(4)
+    active_menu_init()
+    mu.mem_write(PG_VAL,b'\7')
+    menu_key(4)
+    active_menu_init()
+    call(SYM['th_map'],0xffffffff,1)
+    check('Tactical applies its own background override',r('R0')&0xf8fcf8==0x183c88)
+    menu_key(5)
+    active_menu_init()
+    menu_key(5)
+    active_menu_init()
+    check('A theme with changed colors or toggles is marked Customized',b'Tactical (Customized)' in labels_on_page())
+
+    mu.mem_write(PG_VAL,b'\1')
+    menu_key(4)
+    menu_key(4)
+    active_menu_init()
+    check('Dark starts with its own meter and colors',
+          labels_on_page()[:2]==[b'Palette (Dark)',b'S-meter: On'])
+    mu.mem_write(PG_VAL,b'\5')
+    ee.clear()
+    menu_key(4)
+    check('Dark saves Minimal view to a separate record',len(ee)==1 and ee[0][0] in (0xdb00,0xdb80) and ee[0][4][7]==1)
+    menu_key(5)
+    active_menu_init()
+    check('Theme reports both profiles as customized',
+          all(label in labels_on_page() for label in (b'Dark (Customized)',b'Tactical (Customized)')))
+
+    mu.mem_write(PG_VAL,b'\2')
+    menu_key(4)
+    menu_key(4)
+    active_menu_init()
+    check('Returning to Tactical restores its saved meter choice',b'S-meter: Off' in labels_on_page())
+    reset_row=take_row+3
+    mu.mem_write(PG_VAL,bytes([reset_row]))
+    check('Reset to Defaults is inside the named Customize page',last_label()==b'Reset to Defaults')
+    menu_key(4)
+    active_menu_init()
+    ee.clear()
+    menu_key(5)
+    active_menu_init()
+    check('Cancelling the defaults reset keeps the named profile',rd(PG_WHICH,1)==b'\5' and not ee and b'S-meter: Off' in labels_on_page())
+    mu.mem_write(PG_VAL,bytes([reset_row]))
+    menu_key(4)
+    active_menu_init()
+    reject_palette_write.append(True)
+    menu_key(4)
+    reject_palette_write.clear()
+    call(SYM['th_map'],0xffffffff,1)
+    check('A rejected profile reset retains the colors and stays in the picker',
+          rd(PG_WHICH,1)==b'\x0a' and r('R0')&0xf8fcf8==0x183c88 and b'Could not save settings' in labels_on_page())
+    ee.clear()
+    menu_key(4)
+    active_menu_init()
+    check('Reset restores Tactical defaults and only writes the Tactical profile',
+          rd(PG_WHICH,1)==b'\5' and b'S-meter: On' in labels_on_page() and
+          len(ee)==1 and ee[0][0] in (0xdc00,0xdc80) and not any(ee[0][4][7:-2]))
+    menu_key(5)
+    active_menu_init()
+    check('Reset clears only the Tactical Customized mark',
+          b'Tactical' in labels_on_page() and b'Dark (Customized)' in labels_on_page())
+
+    named_settings={address:value for address,value in EE.items() if 0xda00<=address<0xdd00}
+    theme_settings(0x60,0xcc,0x91)
+    open_user_settings()
+    mu.mem_write(PG_VAL,bytes([reset_row]))
+    check('Reset to Defaults is the final User settings row',last_label()==b'Reset to Defaults')
+    menu_key(4)
+    active_menu_init()
+    ee.clear()
+    menu_key(5)
+    active_menu_init()
+    check('Cancelling the User defaults reset preserves its saved toggles',
+          not ee and rd(PG_WHICH,1)==b'\5' and b'S-meter: Off' in labels_on_page())
+
+    mu.mem_write(PG_VAL,bytes([reset_row]))
+    menu_key(4)
+    active_menu_init()
+    reject_palette_write.append(True)
+    menu_key(4)
+    reject_palette_write.clear()
+    check('A rejected User reset leaves the confirmation open',
+          rd(PG_WHICH,1)==b'\x0a' and b'Could not save settings' in labels_on_page())
+
+    ee.clear()
+    reject_reset_options.append(True)
+    menu_key(4)
+    reject_reset_options.clear()
+    active_menu_init()
+    check('A committed User reset applies all defaults even if the final settings write is interrupted',
+          len(ee)==2 and ee[0][0] in (0xd900,0xd980) and ee[0][4][6]==0x30 and
+          ee[1][0]==0xfe and rd(PG_WHICH,1)==b'\5' and
+          labels_on_page()[:3]==[b'Palette (Stock)',b'S-meter: On',b'Scan LED: Dim blink'])
+    ee.clear()
+    theme_settings(0x60,0xcc,0x91)
+    check('Reload completes the interrupted User reset and preserves all named profiles',
+          EE[0xfe]==0x54 and EE[0xff]==0x80 and len(ee)==2 and
+          ee[0][0]==0xfe and ee[1][0] in (0xd900,0xd980) and ee[1][4][6]==0x10 and
+          named_settings=={address:value for address,value in EE.items() if 0xda00<=address<0xdd00})
 
 print(); print('RESULT:','ALL CHECKS PASS' if ok else 'FAILURES PRESENT'); sys.exit(0 if ok else 1)

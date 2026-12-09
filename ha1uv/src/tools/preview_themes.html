@@ -123,7 +123,7 @@ function render({name, colors, display}) {
     rect(0,16,160,112,colors.background);
     rect(0,16,160,18,colors.menu);
     line('Radio Setting',8,25,11,colors.selectedInk,'left',700);
-    const rows = ['Display Mode','Band Setting','Band Scope','Theme','Reset theme to...'];
+    const rows = ['Display Mode','Band Setting','Band Scope','Theme'];
     rows.forEach((row,i) => {
       if (i===3) rect(4,36+15*i,152,14,colors.menu);
       line(row,10,43+15*i,9,i===3?colors.selectedInk:colors.ink);
@@ -145,17 +145,20 @@ function render({name, colors, display}) {
   const n = Number(count);
   const shadow = shadowColor(colors.menu, 0.25);
   const softEdge = shadowColor(colors.menu, 0.0625);
-  const cardLeft = 3;
-  const cardWidth = 152;
+  const cardLeft = 5;
+  const cardWidth = 148;
+  const cardPadY = 1;
   for (let i=0; i<n; i++) {
-    const y = 16 + Math.floor(112*i/n) + (i===0 ? 3 : 0);
+    const y = 16 + Math.floor(112*i/n) + (i===0 ? 5 : 0);
     const h = 16 + Math.floor(112*(i+1)/n) - 5 - y;
     const [, channel, frequency, metadata] = channels[i];
     const bg = i===0?colors.selected:colors.background;
     const fg = i===0?colors.selectedInk:colors.ink;
-    rect(cardLeft+2,y+2,cardWidth,h,softEdge);
-    rect(cardLeft+1,y+1,cardWidth,h,shadow);
-    rect(cardLeft,y,cardWidth,h,bg);
+    const cardTop = y - cardPadY;
+    const cardHeight = h + 2*cardPadY;
+    rect(cardLeft+2,cardTop+2,cardWidth,cardHeight,softEdge);
+    rect(cardLeft+1,cardTop+1,cardWidth,cardHeight,shadow);
+    rect(cardLeft,cardTop,cardWidth,cardHeight,bg);
     if (minimal) line(channel,79,y+h/2,n===3?12:17,fg,'center',700);
     else {
       line(channel,cardLeft+6,y+(n===3?10:16),n===3?11:15,fg,'left',700);

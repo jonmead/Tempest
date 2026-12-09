@@ -78,7 +78,8 @@ enum { COLOR_BG, COLOR_TEXT, COLOR_DIM, COLOR_SELECTED_BG, COLOR_RX_BG, COLOR_RX
        COLOR_VFO_A_BG, COLOR_VFO_A_FG, COLOR_VFO_B_BG, COLOR_VFO_B_FG, COLOR_VFO_C_BG, COLOR_VFO_C_FG,
        COLOR_STATUS_BG, COLOR_STATUS_FG, COLOR_ROLES };
 #define COLOR_VFO_OVERRIDES ((0x3fu<<COLOR_VFO_A_BG)|(1u<<COLOR_SELECTED_BG))
-enum { PAGE_CUSTOM=5, PAGE_PALETTE, PAGE_SWATCHES, PAGE_LED_SWATCHES, PAGE_PALETTE_RESET };
+enum { PAGE_CUSTOM=5, PAGE_PALETTE, PAGE_SWATCHES, PAGE_LED_SWATCHES, PAGE_PALETTE_RESET, PAGE_DEFAULTS_RESET };
+enum { PALETTE_PRESET_ROW, PALETTE_RESET_ROW, PALETTE_FIRST_COLOR };
 #ifdef TEMPEST_FONT_BANK
 #define USER_TAKEOVER_ROW 7
 #else
@@ -86,7 +87,10 @@ enum { PAGE_CUSTOM=5, PAGE_PALETTE, PAGE_SWATCHES, PAGE_LED_SWATCHES, PAGE_PALET
 #endif
 #define USER_SOFTKEY_ROW (USER_TAKEOVER_ROW+1)
 #define USER_CARDS_ROW (USER_TAKEOVER_ROW+2)
+#define PROFILE_RESET_ROW (USER_CARDS_ROW+1)
 #define RESET_THEME_TITLE "Reset theme to..."
+#define PROFILE_RESET_TITLE "Reset to Defaults"
+#define SCAN_LED_COLOR_TITLE "Scan LED color"
 #endif
 typedef struct {
   u32 magic;
@@ -150,17 +154,18 @@ typedef struct {
   volatile u8 custom_blink_ticks;
   u8 palette_role, palette_row, custom_scan_fast, palette_colors[COLOR_ROLES];
   u16 palette_enabled;
-  u8 custom_led_color, custom_minimal, status_paint, custom_verdana;
+  u8 custom_led_color, custom_minimal, status_paint, custom_typeface;
   u32 status_window;
   u8 palette_base, palette_is_user, palette_have, palette_generation, palette_slot, palette_writable;
-  u8 custom_display;
+  u8 custom_display, vfo_name_paint;
   u32 hw_activity;
+  u8 profile_mask, user_reset_pending;
 #endif
 } st_t;
 #define S ((st_t*)0x2001B000)
 /* Distinguish the larger Custom state even if the bootloader left the old RAM intact. */
 #ifdef TEMPEST_CUSTOM_THEME
-#define SMAGIC 0x5043000cu
+#define SMAGIC 0x5043000eu
 #else
 #define SMAGIC 0x50430003u
 #endif
@@ -222,8 +227,9 @@ static u8 *settings_ptr(void){ u8 *r=radio_ptr(); return r? *(u8**)(r+0x28) : 0;
 #define CUSTOM_LED_LEGACY_TAG 0xd0
 #define CUSTOM_LED_TAG 0x80
 #define STOCK_SCAN_TICKS 13
-#define DIM_BLINK_TICKS (2*STOCK_SCAN_TICKS)
+#define DIM_BLINK_TICKS (4*STOCK_SCAN_TICKS)
 #define DIM_BLINK_PERIOD (2*DIM_BLINK_TICKS)
+#define DIM_LED_DUTY 64u
 /* The status light has red and green channels. The swatches are screen
    approximations; red_mix gives the share of the fixed brightness assigned to PA9. */
 static const struct { const char *name; u32 rgb; u8 red_mix; } LED_COLORS[]={
@@ -246,7 +252,9 @@ static const u8 PALETTE_IDS[CUSTOM_PALETTE_COUNT]={0,1,2,5,6,7,8};
 #define CUSTOM_HIDE_METER 8
 #define CUSTOM_DIM_BLINK 16
 #define CUSTOM_DEFAULT (CUSTOM_STOCK_FONT|CUSTOM_DIM_BLINK)  /* Stock colours and font, meter on */
-static int custom_active(void){ return S->magic==SMAGIC && S->theme==CUSTOM_THEME; }
+static int custom_active(void){
+  return S->magic==SMAGIC && (S->theme==CUSTOM_THEME || (S->profile_mask&(1u<<S->theme)));
+}
 static u8 custom_preset_id(void){
   u8 v=S->custom_options;
   return (v&3u)|((v&0x20u)>>3)|((v&CUSTOM_EXTRA_PALETTE)>>4);
@@ -255,16 +263,13 @@ static u8 custom_preset(void){ return PALETTE_ROWS[custom_preset_id()]; }
 static u8 user_base_row(void){
   return S->palette_have? PALETTE_ROWS[S->palette_base] : custom_preset();
 }
-static void save_custom_options(void){
-  u8 v=S->custom_options;
-  if (!(v&CUSTOM_EXTRA_PALETTE)) v|=CUSTOM_OPTION_TAG;
-  EE_WRITE(EE_CUSTOM,1,&v,1);
-}
+static int profile_save(void);
 static u8 theme_palette(void){
-  return custom_active()? (S->palette_is_user? PALETTE_ROWS[S->palette_base] : custom_preset()) : S->theme;
+  if (S->theme!=CUSTOM_THEME) return S->theme;
+  return S->palette_is_user? PALETTE_ROWS[S->palette_base] : custom_preset();
 }
 static u16 active_palette_overrides(void){ return S->palette_is_user? S->palette_enabled : 0; }
-enum { DISPLAY_TAKEOVER=2, DISPLAY_SOFTKEYS=4, DISPLAY_PLAIN_CARDS=8, PALETTE_NO_USER=16 };
+enum { DISPLAY_TAKEOVER=2, DISPLAY_SOFTKEYS=4, DISPLAY_PLAIN_CARDS=8, PALETTE_NO_USER=16, PALETTE_RESET_PENDING=32 };
 static int custom_minimal(void){ return custom_active() && S->custom_minimal; }
 static int hide_main_bar(void){
   return S->sk_hide || (custom_active() && !(S->custom_display&DISPLAY_SOFTKEYS));
@@ -287,39 +292,59 @@ static u32 color_choice(int role,u32 fallback){
   return i>0 && i<SWATCH_COUNT? 0xFD000000u|SWATCH_RGB[i] : fallback;
 }
 /* CPS region tables at 0x30620..0x30634 put the end of the factory
-   backup at 0xd8f0, and the boot image starts at 0xf7fa. Keep two
-   palette records on different EEPROM pages in that gap. */
+   backup at 0xd8f0, and the boot image starts at 0xf7fa. Keep each
+   User or named-theme record on two different EEPROM pages in that gap. */
 #define EE_PALETTE 0xd900u
 #define EE_PALETTE_PAGE 128u
 #define PALETTE_BYTES (7+COLOR_ROLES+2)
 #define PALETTE_MAGIC 0x31504d54u  /* TMP1 */
-static u16 palette_crc(const u8 *p){
+#define EE_THEME_PROFILES (EE_PALETTE+2*EE_PALETTE_PAGE)
+#define PROFILE_BYTES (8+COLOR_ROLES+2)
+#define PROFILE_MAGIC 0x31465250u  /* PRF1 */
+#define PROFILE_OPTIONS_MASK (CUSTOM_STOCK_FONT|CUSTOM_HIDE_METER|CUSTOM_DIM_BLINK)
+#define PROFILE_DISPLAY_MASK (DISPLAY_TAKEOVER|DISPLAY_SOFTKEYS|DISPLAY_PLAIN_CARDS)
+#define PROFILE_DEFAULT_DISPLAY (DISPLAY_SOFTKEYS|DISPLAY_PLAIN_CARDS)
+static u16 record_crc(const u8 *p,int count){
   u16 crc=0xffff;
-  for (int i=0;i<PALETTE_BYTES-2;i++){
+  for (int i=0;i<count-2;i++){
     crc^=(u16)p[i]<<8;
     for (int j=0;j<8;j++) crc=(u16)((crc<<1)^((crc&0x8000)? 0x1021 : 0));
   }
   return crc;
 }
-static int palette_read(u8 *p,int slot){
-  if (!EE_READ(EE_PALETTE+EE_PALETTE_PAGE*slot,p,PALETTE_BYTES)) return 0;
-  u32 magic=rd32(p);
-  if (magic!=PALETTE_MAGIC){
+static int record_read(u8 *p,int count,u32 address,u32 magic,u8 *writable,int slot){
+  if (!EE_READ(address+EE_PALETTE_PAGE*slot,p,count)) return 0;
+  if (rd32(p)!=magic){
     /* Leave unknown data alone, even inside the unused stock address range. */
     if (p[0]!=0xff && p[0]!=0) return 0;
-    for (int i=1;i<PALETTE_BYTES;i++) if (p[i]!=p[0]) return 0;
-    S->palette_writable|=(u8)(1u<<slot);
+    for (int i=1;i<count;i++) if (p[i]!=p[0]) return 0;
+    *writable|=(u8)(1u<<slot);
     return 0;
   }
-  S->palette_writable|=(u8)(1u<<slot);
-  if (p[5]>=STORED_PALETTE_COUNT || p[6]>=32 || palette_crc(p)!=(u16)(p[PALETTE_BYTES-2]|p[PALETTE_BYTES-1]<<8)) return 0;
+  *writable|=(u8)(1u<<slot);
+  return record_crc(p,count)==(u16)(p[count-2]|p[count-1]<<8);
+}
+static int palette_read(u8 *p,int slot){
+  if (!record_read(p,PALETTE_BYTES,EE_PALETTE,PALETTE_MAGIC,&S->palette_writable,slot) ||
+      p[5]>=STORED_PALETTE_COUNT || p[6]>=64) return 0;
   for (int i=0;i<COLOR_ROLES;i++) if (p[7+i]>=SWATCH_COUNT) return 0;
   return 1;
+}
+static void apply_swatches(const u8 *colors){
+  S->palette_enabled=0;
+  for (int i=0;i<COLOR_ROLES;i++){
+    u8 c=colors? colors[i] : 0;
+    S->palette_colors[i]=c;
+    if (c) S->palette_enabled|=(u16)(1u<<i);
+  }
 }
 static void palette_load(void){
   u8 a[PALETTE_BYTES], b[PALETTE_BYTES];
   S->palette_writable=0;
   S->custom_display=0;
+  S->user_reset_pending=0;
+  S->palette_slot=S->palette_generation=S->palette_base=S->palette_is_user=S->palette_have=0;
+  apply_swatches(0);
   int valid_a=palette_read(a,0), valid_b=palette_read(b,1);
   if (!valid_a && !valid_b) return;
   int second=valid_b && (!valid_a || (u8)(b[4]-a[4])<128u);
@@ -330,24 +355,142 @@ static void palette_load(void){
   S->palette_is_user=p[6]&1u;
   S->custom_display=p[6]&(DISPLAY_TAKEOVER|DISPLAY_SOFTKEYS|DISPLAY_PLAIN_CARDS);
   S->palette_have=!(p[6]&PALETTE_NO_USER);
-  S->palette_enabled=0;
-  for (int i=0;i<COLOR_ROLES;i++){
-    S->palette_colors[i]=p[7+i];
-    if (p[7+i]) S->palette_enabled|=(u16)(1u<<i);
-  }
+  S->user_reset_pending=!!(p[6]&PALETTE_RESET_PENDING);
+  apply_swatches(p+7);
 }
-static int palette_save(u8 base,u8 is_user,const u8 *colors){
+static int palette_commit(u8 base,u8 flags,const u8 *colors){
   int slot=S->palette_slot^1u;
   if (!(S->palette_writable&(1u<<slot))) return 0;
   u8 p[PALETTE_BYTES]={'T','M','P','1'};
   p[4]=S->palette_generation+1u; p[5]=base;
-  p[6]=is_user|S->custom_display|((is_user || S->palette_have)? 0 : PALETTE_NO_USER);
+  p[6]=flags;
   for (int i=0;i<COLOR_ROLES;i++) p[7+i]=colors? colors[i] : 0;
-  u16 crc=palette_crc(p);
+  u16 crc=record_crc(p,PALETTE_BYTES);
   p[PALETTE_BYTES-2]=(u8)crc; p[PALETTE_BYTES-1]=(u8)(crc>>8);
   if (!EE_WRITE(EE_PALETTE+EE_PALETTE_PAGE*slot,1,p,PALETTE_BYTES)) return 0;
   S->palette_slot=(u8)slot;
   S->palette_generation=p[4];
+  return 1;
+}
+static int palette_save(u8 base,u8 is_user,const u8 *colors){
+  if (S->theme<CUSTOM_THEME){
+    apply_swatches(colors);
+    return profile_save();
+  }
+  u8 have=is_user || S->palette_have;
+  u8 flags=is_user|S->custom_display|(have? 0 : PALETTE_NO_USER);
+  if (!palette_commit(base,flags,colors)) return 0;
+  S->palette_base=base;
+  S->palette_have=have;
+  S->palette_is_user=is_user;
+  apply_swatches(colors);
+  if (S->status_window) WM_InvalAll(S->status_window);
+  return 1;
+}
+static u8 scan_options(void){
+  return (S->custom_led_color<<3)|(S->custom_scan_fast<<2)|(S->custom_typeface<<1)|S->custom_minimal;
+}
+static void set_scan_options(u8 options){
+  S->custom_led_color=(options>>3)&7u;
+  S->custom_scan_fast=(options>>2)&1u;
+  S->custom_typeface=(options>>1)&1u;
+  S->custom_minimal=options&1u;
+}
+static int save_theme_options(u8 options,u8 scan){
+  int options_changed=options!=S->custom_options;
+  int scan_changed=scan!=scan_options();
+  if (!options_changed && !scan_changed) return 1;
+  if (S->theme==CUSTOM_THEME){
+    u8 bytes[]={options&CUSTOM_EXTRA_PALETTE? options : options|CUSTOM_OPTION_TAG, CUSTOM_LED_TAG|scan};
+    int first=options_changed? 0 : 1;
+    if (!EE_WRITE(EE_CUSTOM+first,1,bytes+first,options_changed+scan_changed)) return 0;
+  }
+  S->custom_options=options;
+  set_scan_options(scan);
+  return S->theme==CUSTOM_THEME || profile_save();
+}
+static void user_defaults(void){
+  S->custom_options=CUSTOM_DEFAULT;
+  S->custom_display=0;
+  S->palette_base=S->palette_have=S->palette_is_user=0;
+  set_scan_options(0);
+  apply_swatches(0);
+}
+static int finish_user_reset(void){
+  const u8 options[]={CUSTOM_OPTION_TAG|CUSTOM_DEFAULT,CUSTOM_LED_TAG};
+  if (!EE_WRITE(EE_CUSTOM,1,options,sizeof(options)) || !palette_commit(0,PALETTE_NO_USER,0)) return 0;
+  S->user_reset_pending=0;
+  return 1;
+}
+static int reset_user_defaults(void){
+  /* A committed marker makes the reset recoverable if power is lost before
+     the settings bytes or the final palette record are written. */
+  if (S->palette_writable!=3 || !palette_commit(0,PALETTE_NO_USER|PALETTE_RESET_PENDING,0)) return 0;
+  S->user_reset_pending=1;
+  user_defaults();
+  finish_user_reset();
+  if (S->status_window) WM_InvalAll(S->status_window);
+  return 1;
+}
+static u32 profile_address(u8 theme){ return EE_THEME_PROFILES+2*EE_PALETTE_PAGE*theme; }
+static int profile_read(u8 *p,u8 theme,u8 *writable,int slot){
+  if (!record_read(p,PROFILE_BYTES,profile_address(theme),PROFILE_MAGIC,writable,slot) ||
+      (p[5]&~PROFILE_OPTIONS_MASK) || (p[6]&~PROFILE_DISPLAY_MASK) || (p[7]>>3)>=LED_COLOR_COUNT) return 0;
+  for (int i=0;i<COLOR_ROLES;i++) if (p[8+i]>=SWATCH_COUNT) return 0;
+  return 1;
+}
+static int profile_customized(const u8 *p){
+  if (p[5]!=CUSTOM_STOCK_FONT || p[6]!=PROFILE_DEFAULT_DISPLAY || p[7]) return 1;
+  for (int i=0;i<COLOR_ROLES;i++) if (p[8+i]) return 1;
+  return 0;
+}
+static void profile_defaults(void){
+  S->custom_options=CUSTOM_STOCK_FONT;
+  S->custom_display=PROFILE_DEFAULT_DISPLAY;
+  set_scan_options(0);
+  apply_swatches(0);
+}
+static void profiles_load(void){
+  S->profile_mask=0;
+  for (u8 theme=0;theme<CUSTOM_THEME;theme++){
+    u8 a[PROFILE_BYTES], b[PROFILE_BYTES], writable=0;
+    int valid_a=profile_read(a,theme,&writable,0), valid_b=profile_read(b,theme,&writable,1);
+    int second=valid_b && (!valid_a || (u8)(b[4]-a[4])<128u);
+    const u8 *p=second? b : valid_a? a : 0;
+    if (p && profile_customized(p)) S->profile_mask|=(u8)(1u<<theme);
+    if (S->theme!=theme) continue;
+    S->palette_slot=(u8)second;
+    S->palette_generation=p? p[4] : 0;
+    S->palette_writable=writable;
+    S->palette_base=theme;
+    S->palette_have=S->palette_is_user=1;
+    if (!p) profile_defaults();
+    else {
+      S->custom_options=p[5];
+      S->custom_display=p[6];
+      set_scan_options(p[7]);
+      apply_swatches(p+8);
+    }
+  }
+}
+static int profile_save(void){
+  int slot=S->palette_slot^1u;
+  u8 p[PROFILE_BYTES]={'P','R','F','1'};
+  p[4]=S->palette_generation+1u;
+  p[5]=S->custom_options; p[6]=S->custom_display; p[7]=scan_options();
+  for (int i=0;i<COLOR_ROLES;i++) p[8+i]=S->palette_colors[i];
+  u16 crc=record_crc(p,PROFILE_BYTES);
+  p[PROFILE_BYTES-2]=(u8)crc; p[PROFILE_BYTES-1]=(u8)(crc>>8);
+  if (!(S->palette_writable&(1u<<slot)) ||
+      !EE_WRITE(profile_address(S->theme)+EE_PALETTE_PAGE*slot,1,p,PROFILE_BYTES)){
+    profiles_load();
+    return 0;
+  }
+  S->palette_slot=(u8)slot;
+  S->palette_generation=p[4];
+  u8 bit=(u8)(1u<<S->theme);
+  S->profile_mask=(S->profile_mask&~bit)|(profile_customized(p)? bit : 0);
+  if (S->status_window) WM_InvalAll(S->status_window);
   return 1;
 }
 #define SCAN_LED_OUT (*(volatile u16*)0x40053804u)
@@ -417,9 +560,8 @@ void custom_systick(void){
     S->custom_led_accumulator=0;
     S->custom_led_active=1;
   }
-  /* SysTick drives the brightness. Only the independent scan callback
-     counter changes the on/off envelope. 128 of 256 = half duty. */
-  u32 duty=S->custom_blink_ticks<DIM_BLINK_TICKS? 128u : 0u;
+  /* SysTick drives the quarter-duty brightness during each on interval. */
+  u32 duty=S->custom_blink_ticks<DIM_BLINK_TICKS? DIM_LED_DUTY : 0u;
   u32 red_duty=(duty*LED_COLORS[S->custom_led_color].red_mix+8u)>>4;
   u32 red=(S->custom_led_accumulator&255u)+red_duty;
   u32 green=(S->custom_led_accumulator>>8)+duty-red_duty;
@@ -433,23 +575,33 @@ void custom_systick(void){
   }
 }
 #ifdef TEMPEST_FONT_BANK
-#ifdef TEMPEST_VERDANA
-#define CUSTOM_FONT_BANK ((const u32*)0x7b300u)
-#else
-#define CUSTOM_FONT_BANK ((const u32*)0x7b200u)
-#endif
+#define CUSTOM_FONT_BANK ((const u32*)0x7bc00u)
 #ifdef TEMPEST_NATIVE_DIGITS
 #define CUSTOM_FONT_MAX_RANGES 16u
 #else
 #define CUSTOM_FONT_MAX_RANGES 48u
 #endif
 #define CUSTOM_FONT_MAGIC 0x31544643u  /* CFT1 */
+#ifdef TEMPEST_TYPEFACE
+#define TYPEFACE_BANK ((const u32*)0x7c200u)
+const void *custom_typeface_face(const void *face){
+  if (!face || TYPEFACE_BANK[0]!=0x31465054u || TYPEFACE_BANK[1]!=4) return face;  /* TPF1 */
+  for (int i=0;i<4;i++){
+    const u32 *entry=TYPEFACE_BANK+2+2*i;
+    if ((u32)face==entry[0] || (u32)face==entry[1]){
+      int alternate=custom_active() && S->custom_typeface && !(S->custom_options&CUSTOM_STOCK_FONT);
+      return (const void*)entry[alternate];
+    }
+  }
+  return face;
+}
+#endif
 const void *custom_font_bitmap(const void *bitmap){
   u32 addr=(u32)bitmap;
   if (!custom_active() || (S->custom_options&CUSTOM_STOCK_FONT) || addr<0x67c14 || addr>=0x70730) return bitmap;
   const u32 *bank=CUSTOM_FONT_BANK;
-#ifdef TEMPEST_VERDANA
-  if (S->custom_verdana) bank=(const u32*)0x7b900u;
+#ifdef TEMPEST_TYPEFACE
+  if (S->custom_typeface) return bitmap;
 #endif
   if (bank[0]!=CUSTOM_FONT_MAGIC) return bitmap;
   u32 n=bank[1];
@@ -460,65 +612,16 @@ const void *custom_font_bitmap(const void *bitmap){
   }
   return bitmap;
 }
-#ifdef TEMPEST_VERDANA
-#define VERDANA_AA ((const u32*)0x7f000u)
-#define GUI_CONTEXT (*(const u8*volatile*)0x1fffabccu)
-#define STOCK_DRAW_GLYPH FN(0x45744,void(*)(int,int,int,int,int,int,int,int,const u8*,const void*))
-#define STOCK_ALPHA_PIXEL FN(0x447f8,void(*)(int,int,u32,u32))
-const void *custom_verdana_face(const void *face){
-  if (face==(const void*)0x69558 && custom_active() && S->custom_verdana &&
-      !(S->custom_options&CUSTOM_STOCK_FONT)) return FONT16;
-  return face;
-}
-void custom_verdana_draw(int x,int y,int w,int h,int mx,int my,int bits,int stride,
-                         const u8 *bitmap,const void *translation){
-  const u8 *glyph=custom_font_bitmap(bitmap);
-  const u8 *gui=GUI_CONTEXT;
-  u32 addr=(u32)bitmap;
-  if (glyph==bitmap || !S->custom_verdana || !gui || (gui[0x10]&5u) || *(volatile u32*)0x1fffac2cu ||
-      mx!=1 || my!=1 || bits!=1 || w<=0 || w>16 || h!=16 || stride!=(w+7)/8 ||
-      VERDANA_AA[0]!=0x31414656u || addr<VERDANA_AA[1] || addr+16u*stride>VERDANA_AA[2]){
-    STOCK_DRAW_GLYPH(x,y,w,h,mx,my,bits,stride,glyph,translation);
-    return;
-  }
-  const u8 *coverage=(const u8*)(VERDANA_AA+3)+2*(addr-VERDANA_AA[1]);
-  u8 solid[32];
-  for (int row=0;row<h;row++){
-    u32 bits=0;
-    for (int col=0;col<w;col++){
-      u8 pair=coverage[2*row*stride+col/4];
-      u8 opacity=(pair>>(6-2*(col&3)))&3u;
-      if (opacity==3) bits|=0x8000u>>col;
-    }
-    solid[row*stride]=(u8)(bits>>8);
-    if (stride==2) solid[row*stride+1]=(u8)bits;
-  }
-  STOCK_DRAW_GLYPH(x,y,w,h,mx,my,bits,stride,solid,translation);
-  /* The stock compositor clips and blends against the actual destination,
-     including selected rows and transparent text on custom backgrounds. */
-  u32 fg=*(const u32*)(gui+0x30)&0xffffffu;
-  for (int row=0;row<h;row++)
-    for (int col=0;col<w;col++){
-      u8 pair=coverage[2*row*stride+col/4];
-      u8 opacity=(pair>>(6-2*(col&3)))&3u;
-      if (opacity==1 || opacity==2) STOCK_ALPHA_PIXEL(x+col,y+row,opacity*85u,fg);
-    }
-}
-#endif
 #endif
 #else
 #define theme_palette() (S->theme)
 #endif
 static const u16 SPAN_STEP[5]={6250,5000,10000,12500,25000};
 static u32 step_hz(void){ return S->span<5? SPAN_STEP[S->span] : CFG.step_hz; }
-static void span_load(void){
-  if (S->span_ok) return;
-  if (!settings_ptr()) return;                 /* boot not finished */
-  u8 b=0; EE_READ(EE_SPAN,&b,1);
-  S->ptt_on = ((b>>3)&3)==1;                   /* D003: bits 3-4 = 01 -> side-key PTT on (blank 0xFF / 0x00 = off) */
-  S->theme = (u8)((b>>5)&3);                      /* D020: bits 5-6 = theme */
 #ifdef TEMPEST_CUSTOM_THEME
-  if (S->theme==CUSTOM_THEME && (b&0x80)) S->theme=0;   /* erased 0xFF remains Stock */
+static void theme_settings_load(void){
+  profiles_load();
+  if (S->theme!=CUSTOM_THEME) return;
   { u8 p=0; EE_READ(EE_CUSTOM,&p,1);
     S->custom_options=CUSTOM_DEFAULT;
     if ((p&0xc0)==CUSTOM_OPTION_TAG) S->custom_options=p&0x3f;
@@ -532,21 +635,27 @@ static void span_load(void){
       S->custom_options=(p&(CUSTOM_HIDE_METER|CUSTOM_DIM_BLINK))|CUSTOM_STOCK_FONT|palette;
     } }
   palette_load();
-  { u8 p=0; EE_READ(EE_CUSTOM_LED,&p,1);
-    S->custom_scan_fast=0;
-    S->custom_led_color=0;
-    S->custom_minimal=0;
-    S->custom_verdana=0;
-    u8 tag=p&0xc0;
-    if ((p&0xf8)==CUSTOM_LED_LEGACY_TAG || tag==CUSTOM_LED_TAG){
-      S->custom_scan_fast=(p>>2)&1u;
-      u8 color=(p>>3)&7u;
-      if (tag==CUSTOM_LED_TAG){
-        S->custom_minimal=p&1u;
-        S->custom_verdana=(p>>1)&1u;
-        if (color<LED_COLOR_COUNT) S->custom_led_color=color;
-      }
-    } }
+  if (S->user_reset_pending){
+    user_defaults();
+    finish_user_reset();
+    return;
+  }
+  u8 p=0, scan=0;
+  EE_READ(EE_CUSTOM_LED,&p,1);
+  if ((p&0xc0)==CUSTOM_LED_TAG) scan=p&((p&0x38)<(LED_COLOR_COUNT<<3)? 0x3f : 7);
+  else if ((p&0xf8)==CUSTOM_LED_LEGACY_TAG) scan=p&4u;
+  set_scan_options(scan);
+}
+#endif
+static void span_load(void){
+  if (S->span_ok) return;
+  if (!settings_ptr()) return;                 /* boot not finished */
+  u8 b=0; EE_READ(EE_SPAN,&b,1);
+  S->ptt_on = ((b>>3)&3)==1;                   /* D003: bits 3-4 = 01 -> side-key PTT on (blank 0xFF / 0x00 = off) */
+  S->theme = (u8)((b>>5)&3);                      /* D020: bits 5-6 = theme */
+#ifdef TEMPEST_CUSTOM_THEME
+  if (S->theme==CUSTOM_THEME && (b&0x80)) S->theme=0;   /* erased 0xFF remains Stock */
+  theme_settings_load();
 #else
   if (S->theme>2) S->theme=0;
 #endif
@@ -928,8 +1037,8 @@ __attribute__((noinline)) u32 th_map(u32 c,int bgp){
   if (a==0xFD) return c;
   if (a==0xFE) bgp=1;
 #ifdef TEMPEST_CUSTOM_THEME
+  if (S->magic!=SMAGIC || (c&TH_SIGM)==TH_SIG) return c;
   u8 palette=theme_palette();
-  if ((c&TH_SIGM)==TH_SIG) return c;
   if (S->status_paint){
     int paper=bgp || c==0xFFFFFFFFu;
     if (custom_active()){
@@ -950,7 +1059,7 @@ __attribute__((noinline)) u32 th_map(u32 c,int bgp){
     else if (!bgp && rgb==0x6E6E78u) chosen=color_choice(COLOR_DIM,c);
     if (chosen!=c) return ((chosen|0xFF000000u)&~TH_SIGM)|TH_SIG;
   }
-  if (S->magic!=SMAGIC || !palette || palette>sizeof(THEMES)/sizeof(THEMES[0])) return c;
+  if (!palette || palette>sizeof(THEMES)/sizeof(THEMES[0])) return c;
   const theme_t *t=&THEMES[palette-1];
 #else
   if (S->magic!=SMAGIC || !S->theme || S->theme>2) return c;
@@ -981,8 +1090,13 @@ const u32 TH_API[3]={(u32)th_setcolor, (u32)th_setbk, 0x55029};
 #define TH_PTR (*(volatile u32*)0x1fffafdc)
 static void th_install(void){ if (TH_PTR!=(u32)TH_API) TH_PTR=(u32)TH_API; }
 /* tags for our own drawing (only when a theme is on, so Stock draws exactly as before) */
+#ifdef TEMPEST_CUSTOM_THEME
+static u32 TBG(u32 c){ return S->theme || custom_active()? (c&0xFFFFFFu)|0xFE000000u : c; }
+static u32 TRAW(u32 c){ return S->theme || custom_active()? (c&0xFFFFFFu)|0xFD000000u : c; }
+#else
 static u32 TBG(u32 c){ return S->theme? (c&0xFFFFFFu)|0xFE000000u : c; }   /* background rule */
 static u32 TRAW(u32 c){ return S->theme? (c&0xFFFFFFu)|0xFD000000u : c; }  /* final colour */
+#endif
 
 /* ---------------- drawing --------------------------------------------------- */
 #define C_BG    0xFFFFFFFFu
@@ -1069,12 +1183,107 @@ void custom_status_button(u32 h,void *m){
 }
 void custom_status_text(u32 h){
   u8 saved=S->status_paint;
+  u8 name_saved=S->vfo_name_paint;
   if (status_child(h)) S->status_paint=1;
+  S->vfo_name_paint=S->layout==1 && S->hdlg && custom_active() &&
+                    h==WM_GetDlgItem(S->hdlg,0x823);
   STOCK_TEXT_PAINT(h);
+  S->vfo_name_paint=name_saved;
   S->status_paint=saved;
 }
 #endif
 static void text(const char*s,int x0,int y0,int x1,int y1,int al){ rect_t r={x0,y0,x1,y1}; GUI_DispStrRect(s,&r,al,0); }
+#ifdef TEMPEST_CUSTOM_THEME
+#define STOCK_TEXT_DRAW FN(0x4138c,void(*)(const char*,const rect_t*,int,int,int))
+#define GUI_CharWidth FN(0x41d10,int(*)(u32))
+#define GUI_NextChar FN(0x43010,u32(*)(const char**))
+#define FONT_NAME20 ((const u8*)0x6ca78u)
+typedef struct { u8 width, advance, stride, pad; const u8 *pixels; } name_glyph_t;
+typedef struct name_props { u16 first, last; const name_glyph_t *glyphs; const struct name_props *next; } name_props_t;
+
+static void name_ink(const char *line,const u8 *font,int *top,int *end){
+  const name_props_t *props=*(const name_props_t *const*)(font+28);
+  int height=font[24];
+  *top=height; *end=0;
+  while (*line){
+    u32 ch=GUI_NextChar(&line);
+    const name_props_t *range=props;
+    while (range && (ch<range->first || ch>range->last)) range=range->next;
+    if (!range){ *top=0; *end=height; return; }
+    const name_glyph_t *glyph=&range->glyphs[ch-range->first];
+    const u8 *pixels=glyph->pixels;
+#ifdef TEMPEST_FONT_BANK
+    pixels=custom_font_bitmap(pixels);
+#endif
+    for (int y=0;y<height;y++){
+      u8 ink=0;
+      for (int i=0;i<glyph->stride;i++) ink|=*pixels++;
+      if (ink){ if (y<*top) *top=y; if (y>=*end) *end=y+1; }
+    }
+  }
+  if (!*end) *top=0;
+}
+
+/* Draw the two lines inside the same TEXT widget, with a gap measured from
+   their visible pixels. This keeps the large face above the metadata rows. */
+void custom_vfo_name_draw(const char *name,const rect_t *r,int align,int wrap,int rotation){
+  if (S->vfo_name_paint && name){
+    const u8 *font=GUI_SetFont(0);
+    int width=r->x1-r->x0+1, height=r->y1-r->y0+1;
+    if (font && *(const u32*)font==0x402a5u && (font[24]==24 || font[24]==20)){
+      int total=0;
+      for (const char *p=name;*p;) total+=GUI_CharWidth(GUI_NextChar(&p));
+      if (total>width){
+        const char *split=0, *rest=0, *p=name;
+        int left=0, best=0x7fff, word=0;
+        while (*p){
+          const char *start=p;
+          u32 ch=GUI_NextChar(&p);
+          int advance=GUI_CharWidth(ch);
+          left+=advance;
+          if (!*p) break;
+          int space=ch==' ', first=left-(space?advance:0), second=total-left;
+          int difference=first-second;
+          if (difference<0) difference=-difference;
+          if (first>0 && first<=width && second<=width &&
+              ((space && !word) || (space==word && difference<best))){
+            split=space? start : p; rest=p; best=difference; word=space;
+          }
+        }
+        char first[36];
+        if (split && split-name<sizeof(first)){
+          int count=split-name;
+          for (int i=0;i<count;i++) first[i]=name[i];
+          first[count]=0;
+          while (*rest==' ') rest++;
+          const u8 *face=font;
+          for (;;){
+            int top1,end1,top2,end2;
+            name_ink(first,face,&top1,&end1);
+            name_ink(rest,face,&top2,&end2);
+            int ink_height=end1-top1+2+end2-top2;
+            if (ink_height<=height){
+              int y=r->y0+(height-ink_height)/2;
+              GUI_SetFont(face);
+              text(first,r->x0,y-top1,r->x1,y-top1+face[25]-1,2);
+              y+=end1-top1+2;
+              text(rest,r->x0,y-top2,r->x1,y-top2+face[25]-1,2);
+              GUI_SetFont(font);
+              return;
+            }
+            if (face[24]==16) break;
+            face=face[24]==24? FONT_NAME20 : FONT16;
+#ifdef TEMPEST_TYPEFACE
+            face=custom_typeface_face(face);
+#endif
+          }
+        }
+      }
+    }
+  }
+  STOCK_TEXT_DRAW(name,r,align,wrap,rotation);
+}
+#endif
 static char *utoa_(u32 v,char*p){ char t[12];int n=0; do{t[n++]='0'+v%10;v/=10;}while(v); while(n)*p++=t[--n]; *p=0; return p; }
 
 static int dbm_x(s32 d,int w){ /* S-meter: S1(-141) .. S9+40(-53) */
@@ -1650,11 +1859,11 @@ __attribute__((minsize)) static const u8 *sk_hide_tpl(const u8 *tpl,int n){
    1-px frame side falls off screen; the top and bottom lines stay (card joins, list/soft-key line). */
 #define LB_CREATE 0x46a81u
 #ifdef TEMPEST_CUSTOM_THEME
-enum { VFO_CARD_GAP=3, VFO_CARD_SHADOW=2,
-       VFO_CARD_WIDTH=160-2*VFO_CARD_GAP-VFO_CARD_SHADOW };
+enum { VFO_CARD_MARGIN=5, VFO_CARD_GAP=3, VFO_CARD_SHADOW=2, VFO_CARD_PAD_Y=1,
+       VFO_CARD_WIDTH=160-2*VFO_CARD_MARGIN-VFO_CARD_SHADOW };
 static const u8 *custom_vfo_cards(const u8 *tpl,int n){
   int compact=custom_meter_hidden(), minimal=custom_minimal(), cards=floating_cards();
-  if ((!compact && !minimal && !cards) || (n!=18 && n!=31 && n!=44)) return tpl;
+  if ((n!=18 && n!=31 && n!=44) || (!compact && !minimal && !cards && (n!=18 || !custom_active()))) return tpl;
   int count=(n-5)/13;
   if (count==2 && !CFG.watch_view) compact=0;
   const s16 *root=(const s16*)(tpl+10);
@@ -1689,21 +1898,40 @@ static const u8 *custom_vfo_cards(const u8 *tpl,int n){
         int next_top=card[13*14+1]-(compact? 16*(count-c-1)/count : 0);
         if (card[1]+card[3]>next_top) card[3]=(s16)(next_top-card[1]);
       }
-      int inset=c==0? VFO_CARD_GAP : 0;
-      card[0]=VFO_CARD_GAP; card[2]=VFO_CARD_WIDTH;
+      int inset=c==0? VFO_CARD_MARGIN : 0;
+      card[0]=VFO_CARD_MARGIN; card[2]=VFO_CARD_WIDTH;
       card[1]+=(s16)inset;
       card[3]-=(s16)(inset+VFO_CARD_GAP+VFO_CARD_SHADOW);
-      const int right=VFO_CARD_GAP+VFO_CARD_WIDTH-2;
+      const int right=VFO_CARD_MARGIN+VFO_CARD_WIDTH-2;
       for (int k=1;k<13;k++){
         s16 *r=card+14*k;
         if (r[0]>=160) continue;
         if (r[3]>card[3]) r[3]=card[3];
         int x=r[0], y=r[1], bottom=card[1]+card[3]-r[3];
-        r[0]=(s16)(x+(x<80? VFO_CARD_GAP+1 : -VFO_CARD_GAP));
+        r[0]=(s16)(x+(x<80? VFO_CARD_MARGIN+1 : -VFO_CARD_MARGIN));
         if (r[0]+r[2]>right) r[2]=(s16)(right-r[0]);
         r[1]=(s16)(minimal && k==5? card[1]+(card[3]-r[3])/2 :
                    y<card[1]? card[1] : y>bottom? bottom : y);
       }
+    }
+    if (count==1){
+      s16 *name=card+14*5;
+      name[0]=(s16)(card[0]+2);
+      name[2]=(s16)(card[2]-4);
+      if (minimal){
+        int height=card[3]<48? card[3] : 48;
+        name[1]=(s16)(card[1]+(card[3]-height)/2);
+        name[3]=(s16)height;
+      } else {
+        int top=card[14*3+1]+card[14*3+3], bottom=card[14*1+1];
+        if (bottom>top){ name[1]=(s16)top; name[3]=(s16)(bottom-top); }
+      }
+    }
+    if (cards){
+      /* Grow the background around the laid-out widgets so compact cards
+         keep the same text and tag heights. The shadow fits in the gap. */
+      card[1]-=VFO_CARD_PAD_Y;
+      card[3]+=2*VFO_CARD_PAD_Y;
     }
   }
   return SKRAM;
@@ -1752,6 +1980,9 @@ __attribute__((minsize)) static void main_rebuild(void){
 #define HDR_SetTextColor FN(0x45110,void(*)(u32,u32))
 #define HDR_SetFont      FN(0x44f58,void(*)(u32,const void*))
 #define HDR_AddItem      FN(0x44ad0,void(*)(u32,int,const char*,int))
+#ifdef TEMPEST_CUSTOM_THEME
+#define HDR_SetItemText  FN(0x44fc4,void(*)(u32,int,const char*))
+#endif
 #define LB_SetSpacing    FN(0x4791a,void(*)(u32,int))
 #define LB_SetFont       FN(0x478e4,void(*)(u32,const void*))
 #define LB_Insert        FN(0x47948,void(*)(u32,const char*,int))
@@ -1779,12 +2010,30 @@ static void paint_card_backdrop(void){
   u32 shadow=mix(canvas,lum(canvas)<240? 0xFF646474u : C_FG);
   for (u8 i=0;i<S->layout && i<3;i++){
     u32 h=WM_GetDlgItem(S->hdlg,0x85b+i);
-    if (!h || !win_rect(h,card) || card[0]-root[0]!=VFO_CARD_GAP) continue;
+    if (!h || !win_rect(h,card) || card[0]-root[0]!=VFO_CARD_MARGIN) continue;
     int x0=card[0]-root[0], y0=card[1]-root[1], x1=card[2]-root[0], y1=card[3]-root[1];
     fill(TRAW(mix(canvas,shadow)),x0+VFO_CARD_SHADOW,y0+VFO_CARD_SHADOW,
          x1+VFO_CARD_SHADOW,y1+VFO_CARD_SHADOW);
     fill(TRAW(shadow),x0+1,y0+1,x1+1,y1+1);
   }
+}
+void custom_card_paint(u32 h,void (*stock_paint)(u32)){
+  if (S->hdlg && floating_cards() && theme_palette()==2){
+    for (u8 slot=0;slot<S->layout && slot<3;slot++){
+      if (h!=WM_GetDlgItem(S->hdlg,0x85b+slot)) continue;
+      u8 *card=ALLOC_LockH(h);
+      if (!card) break;
+      const s16 *r=(const s16*)card;
+      int right=r[2]-r[0], bottom=r[3]-r[1];
+      u32 paper=*(const u32*)(card+0x38);
+      ALLOC_UnlockH(&card);
+      /* The stock HEADER bevel is mapped to bright text colors in Tactical.
+         Paint the card's paper to its inset bounds, with the shadow outside. */
+      fill(paper>>24==0xfd? paper : TBG(paper),0,0,right,bottom);
+      return;
+    }
+  }
+  stock_paint(h);
 }
 #endif
 static void tag_one(int k,u8 slot){
@@ -1852,12 +2101,23 @@ static u8 bs_current(void){
 static const char *const PP_TXT[2]={"Off","On"};
 static const char *const TH_TXT[]={"Stock","Dark","Tactical"
 #ifdef TEMPEST_CUSTOM_THEME
-  ,"User","User settings"
+  ,"User"
 #endif
 };
 #ifdef TEMPEST_CUSTOM_THEME
-static const char *const CUSTOM_PALETTES[CUSTOM_PALETTE_COUNT]={"Preset: Stock","Preset: Dark","Preset: Tactical",
-  "Solarized Light","One Dark","Dracula","Paper"};
+static const char *const CUSTOMIZED_THEMES[]={"Stock (Customized)","Dark (Customized)","Tactical (Customized)"};
+static const char *const PROFILE_TITLES[]={"Customize Stock","Customize Dark","Customize Tactical"};
+static int palette_first_color(void){ return S->theme==CUSTOM_THEME? PALETTE_FIRST_COLOR : 0; }
+#define PALETTE_NAMES(entry) \
+  entry("Preset: ","Stock") entry("Preset: ","Dark") entry("Preset: ","Tactical") \
+  entry("","Solarized Light") entry("","One Dark") entry("","Dracula") entry("","Paper")
+#define PALETTE_ENTRY(prefix,name) prefix name,
+static const char *const CUSTOM_PALETTES[CUSTOM_PALETTE_COUNT]={PALETTE_NAMES(PALETTE_ENTRY)};
+#undef PALETTE_ENTRY
+#define PALETTE_SETTING_LABEL(prefix,name) "Palette (" name ")",
+static const char *const PALETTE_SETTING_LABELS[CUSTOM_PALETTE_COUNT]={PALETTE_NAMES(PALETTE_SETTING_LABEL)};
+#undef PALETTE_SETTING_LABEL
+#undef PALETTE_NAMES
 __attribute__((used)) static const u8 preview_palette_count=CUSTOM_PALETTE_COUNT;
 static const char *const COLOR_ROLE_NAMES[COLOR_ROLES]={"Background","Primary text","Secondary text",
   "Selected VFO bg","Receiving VFO bg","Receiving VFO fg","Menu background",
@@ -1877,20 +2137,28 @@ static u32 role_default(int role){
 }
 static const char *custom_option_text(int row){
   switch (row){
-  case 0: return "Palette";
+  case 0: return S->theme<CUSTOM_THEME? PALETTE_SETTING_LABELS[S->theme] :
+                 S->palette_is_user? "Palette (User)" : PALETTE_SETTING_LABELS[custom_preset()];
   case 1: return S->custom_options&CUSTOM_HIDE_METER? "S-meter: Off" : "S-meter: On";
   case 2: return S->custom_options&CUSTOM_DIM_BLINK? "Scan LED: Dim blink" : "Scan LED: Stock";
   case 3: return S->custom_scan_fast? "Scan speed: Fast" : "Scan speed: Stock";
-  case 4: return "LED color";
+  case 4: return SCAN_LED_COLOR_TITLE;
   case 5: return "Minimal view";
   case USER_TAKEOVER_ROW: return (S->custom_display&DISPLAY_TAKEOVER)? "RX/TX screen: On" : "RX/TX screen: Off";
   case USER_SOFTKEY_ROW: return (S->custom_display&DISPLAY_SOFTKEYS)? "Main soft keys: Show" : "Main soft keys: Hide";
   case USER_CARDS_ROW: return floating_cards()? "VFO cards: Floating" : "VFO cards: Stock";
+  case PROFILE_RESET_ROW: return PROFILE_RESET_TITLE;
 #ifdef TEMPEST_FONT_BANK
 #ifdef TEMPEST_NATIVE_DIGITS
   case 6: return S->custom_options&CUSTOM_STOCK_FONT? "Font: Stock" :
-#ifdef TEMPEST_VERDANA
-    S->custom_verdana? "Font: Verdana" :
+#ifdef TEMPEST_TYPEFACE
+#ifdef TEMPEST_MICRO_GROTESK
+    S->custom_typeface? "Font: Micro Grotesk" :
+#elif defined(TEMPEST_TAHOMA)
+    S->custom_typeface? "Font: Tahoma" :
+#else
+    S->custom_typeface? "Font: Verdana" :
+#endif
 #endif
     "Font: Radio digits";
 #else
@@ -1900,57 +2168,46 @@ static const char *custom_option_text(int row){
   default: return "";
   }
 }
-static void palette_select(u8 row){
-  S->palette_is_user=row==CUSTOM_PALETTE_COUNT;
-  if (!S->palette_is_user){
+static int palette_select(u8 row){
+  int use_swatches=row==CUSTOM_PALETTE_COUNT;
+  if (!use_swatches){
     u8 preset=PALETTE_IDS[row];
-    S->custom_options=(S->custom_options&~CUSTOM_PALETTE_MASK)|(preset&3u)|
+    u8 options=(S->custom_options&~CUSTOM_PALETTE_MASK)|(preset&3u)|
       ((preset&4u)<<3)|((preset&8u)<<4);
-    save_custom_options();
+    if (!save_theme_options(options,scan_options())) return 0;
   }
-  if (S->palette_have) palette_save(S->palette_base,S->palette_is_user,S->palette_colors);
+  /* Switching between presets changes only the settings byte. */
+  if (use_swatches!=S->palette_is_user)
+    return palette_save(S->palette_base,(u8)use_swatches,S->palette_colors);
   if (S->status_window) WM_InvalAll(S->status_window);
+  return 1;
 }
-static void save_scan_options(void){
-  u8 packed=CUSTOM_LED_TAG|(S->custom_scan_fast<<2)|(S->custom_led_color<<3)|(S->custom_verdana<<1)|S->custom_minimal;
-  EE_WRITE(EE_CUSTOM_LED,1,&packed,1);
-}
-static void custom_apply(u8 row){
+static int custom_apply(u8 row){
   if (row>=USER_TAKEOVER_ROW && row<=USER_CARDS_ROW){
     u8 previous=S->custom_display;
     S->custom_display^=(u8)(DISPLAY_TAKEOVER<<(row-USER_TAKEOVER_ROW));
     u8 base=S->palette_have? S->palette_base : PALETTE_IDS[custom_preset()];
-    if (!palette_save(base,S->palette_is_user,S->palette_colors)) S->custom_display=previous;
-    return;
+    if (palette_save(base,S->palette_is_user,S->palette_colors)) return 1;
+    S->custom_display=previous;
+    return 0;
   }
-  if (row==3 || row==5){
-    if (row==3) S->custom_scan_fast^=1;
-    else S->custom_minimal^=1;
-    save_scan_options();
-    return;
-  }
-  u8 v=S->custom_options;
-  if (row==1) v^=CUSTOM_HIDE_METER;
-  else if (row==2) v^=CUSTOM_DIM_BLINK;
+  u8 options=S->custom_options, scan=scan_options();
+  switch (row){
+  case 1: options^=CUSTOM_HIDE_METER; break;
+  case 2: options^=CUSTOM_DIM_BLINK; break;
+  case 3: scan^=4u; break;
+  case 5: scan^=1u; break;
 #ifdef TEMPEST_FONT_BANK
-  else if (row==6){
-#ifdef TEMPEST_VERDANA
-    if (!(v&CUSTOM_STOCK_FONT) && !S->custom_verdana){
-      S->custom_verdana=1;
-      save_scan_options();
-      return;
-    }
-    if (S->custom_verdana){
-      S->custom_verdana=0;
-      save_scan_options();
-    }
+  case 6:
+#ifdef TEMPEST_TYPEFACE
+    if (!(options&CUSTOM_STOCK_FONT) && !(scan&2u)){ scan|=2u; break; }
+    scan&=~2u;
 #endif
-    v^=CUSTOM_STOCK_FONT;
+    options^=CUSTOM_STOCK_FONT;
+    break;
+#endif
   }
-#endif
-  else return;
-  S->custom_options=v;
-  save_custom_options();
+  return save_theme_options(options,scan);
 }
 #endif
 static const char *const SK_TXT[2]={"Show","Hide"};   /* D044 */
@@ -1961,17 +2218,25 @@ static u8 pg_n(void){
 #ifdef TEMPEST_CUSTOM_THEME
   if (S->pg_which==PAGE_SWATCHES) return SWATCH_COUNT;
   if (S->pg_which==PAGE_LED_SWATCHES) return LED_COLOR_COUNT;
-  if (S->pg_which==PAGE_PALETTE) return COLOR_ROLES+1;
-  if (S->pg_which==PAGE_CUSTOM) return USER_CARDS_ROW+1;
+  if (S->pg_which==PAGE_PALETTE) return COLOR_ROLES+palette_first_color();
+  if (S->pg_which==PAGE_CUSTOM) return PROFILE_RESET_ROW+1;
   if (S->pg_which==PAGE_PALETTE_RESET) return CUSTOM_PALETTE_COUNT;
+  if (S->pg_which==PAGE_DEFAULTS_RESET) return 1;
 #endif
   return S->pg_which==4? 2 : S->pg_which==3? 8 : S->pg_which==2? sizeof(TH_TXT)/sizeof(TH_TXT[0]) : S->pg_which? 2 : BS_N;
 }
 static const char *pg_txt(int i){
 #ifdef TEMPEST_CUSTOM_THEME
   if (S->pg_which==PAGE_CUSTOM) return custom_option_text(i);
+  if (S->pg_which==2 && i<CUSTOM_THEME && (S->profile_mask&(1u<<i))) return CUSTOMIZED_THEMES[i];
   if (S->pg_which==PAGE_PALETTE_RESET) return CUSTOM_PALETTES[i];
-  if (S->pg_which==PAGE_PALETTE) return i? COLOR_ROLE_NAMES[i-1] : S->palette_is_user? "User" : CUSTOM_PALETTES[custom_preset()];
+  if (S->pg_which==PAGE_DEFAULTS_RESET) return "Reset colors and toggles";
+  if (S->pg_which==PAGE_PALETTE){
+    if (S->theme<CUSTOM_THEME) return COLOR_ROLE_NAMES[i];
+    if (i==PALETTE_PRESET_ROW) return S->palette_is_user? "User" : CUSTOM_PALETTES[custom_preset()];
+    if (i==PALETTE_RESET_ROW) return RESET_THEME_TITLE;
+    return COLOR_ROLE_NAMES[i-PALETTE_FIRST_COLOR];
+  }
   if (S->pg_which==PAGE_SWATCHES || S->pg_which==PAGE_LED_SWATCHES) return "";
 #endif
   return S->pg_which==4? SK_TXT[i] : S->pg_which==3? PD_TXT[i] : S->pg_which==2? TH_TXT[i] : S->pg_which? PP_TXT[i] : BS_TXT[i];
@@ -1987,9 +2252,12 @@ __attribute__((minsize)) static void th_apply(u8 row){
   if (row>2) return;
   u8 b=0; EE_READ(EE_SPAN,&b,1); b=(u8)((b&~0x60)|(row<<5));
 #endif
-  EE_WRITE(EE_SPAN,1,&b,1); S->theme=row; th_install();
 #ifdef TEMPEST_CUSTOM_THEME
+  if (!EE_WRITE(EE_SPAN,1,&b,1)) return;
+  S->theme=row; theme_settings_load(); th_install();
   if (S->status_window) WM_InvalAll(S->status_window);
+#else
+  EE_WRITE(EE_SPAN,1,&b,1); S->theme=row; th_install();
 #endif
 }
 __attribute__((minsize)) static void ptt_apply(u8 on){
@@ -2032,15 +2300,21 @@ static void paint_palette(void){
   GUI_SetFont(FONT10); GUI_SetTextMode(2);
   if (S->pg_which==PAGE_PALETTE){
     int top=S->pg_val>5? S->pg_val-5 : 0;
-    for (int row=top;row<top+6 && row<=COLOR_ROLES;row++){
+    int first_color=palette_first_color();
+    for (int row=top;row<top+6 && row<pg_n();row++){
       int y=(row-top)*14, selected=row==S->pg_val;
       if (selected) fill(TRAW(active),0,y,139,y+13);
       GUI_SetColor(TRAW(selected? 0xFFFFFFFFu : ink)); text(pg_txt(row),6,y+2,110,y+12,0);
-      if (row){
-        u32 c=color_choice(row-1,role_default(row-1));
+      if (row>=first_color){
+        int role=row-first_color;
+        u32 c=color_choice(role,role_default(role));
         fill(TRAW(0xFF697481u),116,y+2,133,y+11);
         fill(TRAW(c),117,y+3,132,y+10);
       }
+    }
+    if (S->pg_changed==2){
+      GUI_SetFont(FONT8); GUI_SetColor(TRAW(ink));
+      text("Could not save palette",0,85,139,93,2);
     }
     return;
   }
@@ -2060,7 +2334,8 @@ static void paint_palette(void){
     }
   }
   GUI_SetFont(FONT8); GUI_SetColor(TRAW(ink));
-  if (led) text(LED_COLORS[S->pg_val].name,0,51,139,65,2);
+  if (S->pg_changed==2) text(led? "Could not save settings" : "Could not save palette",0,78,139,92,2);
+  else if (led) text(LED_COLORS[S->pg_val].name,0,51,139,65,2);
   else if (!S->pg_val) text("Preset default",0,78,139,92,2);
   else {
     char value[8]="#000000";
@@ -2073,7 +2348,7 @@ static void paint_palette(void){
 __attribute__((minsize)) static void bs_list_cb(wmmsg_t *m){
   if (m->MsgId!=0x0f){ WM_DefaultProc(m); return; }
 #ifdef TEMPEST_CUSTOM_THEME
-  if (S->pg_which>=PAGE_PALETTE && S->pg_which!=PAGE_PALETTE_RESET){ paint_palette(); return; }
+  if (S->pg_which>=PAGE_PALETTE && S->pg_which<PAGE_PALETTE_RESET){ paint_palette(); return; }
 #endif
   u8 n=pg_n(), saved=S->pg_which==4? S->sk_hide : S->pg_which==3? S->pd_idx : S->pg_which==2? S->theme : S->pg_which? 0xff : bs_current();
 #ifdef TEMPEST_CUSTOM_THEME
@@ -2090,12 +2365,6 @@ __attribute__((minsize)) static void bs_list_cb(wmmsg_t *m){
     if (i==saved) for (int r=0;r<6;r++) for (int c=0;c<7;c++) if (TICK[r]>>c&1) fill(cur? 0xFFFFFFFFu : 0xFF009600u,3+c,y+4+r,3+c,y+4+r);
     u32 ink=cur? 0xFFFFFFFFu : C_FG;
     int x=13;
-#ifdef TEMPEST_CUSTOM_THEME
-    if (S->pg_which==2 && i==4){
-      fill(ink,14,y+3,14,y+8); fill(ink,15,y+8,20,y+8);
-      fill(ink,19,y+7,19,y+9); x=25;
-    }
-#endif
     GUI_SetColor(ink); text(pg_txt(i),x,y+2,136,y+12,0);
     if (!S->pg_which){ GUI_SetColor(cur? 0xFFFFFFFFu : C_DIM); text(BS_STEP[i],13,y+2,136,y+12,1); }
 #ifdef TEMPEST_CUSTOM_THEME
@@ -2106,9 +2375,9 @@ __attribute__((minsize)) static void bs_list_cb(wmmsg_t *m){
 #endif
   }
 #ifdef TEMPEST_CUSTOM_THEME
-  if (S->pg_which==PAGE_PALETTE_RESET && S->pg_changed==2){
+  if ((S->pg_which>=PAGE_PALETTE_RESET || S->pg_which==PAGE_CUSTOM) && S->pg_changed==2){
     GUI_SetFont(FONT8); GUI_SetColor(C_FG);
-    text("Could not save palette",6,85,133,93,0);
+    text(S->pg_which==PAGE_PALETTE_RESET? "Could not save palette" : "Could not save settings",6,85,133,93,0);
   }
 #endif
 }
@@ -2117,6 +2386,10 @@ __attribute__((minsize)) static void bs_hdr_cb(wmmsg_t *m){
   GUI_SetFont(FONT8); GUI_SetTextMode(2); GUI_SetColor(C_DIM);
   text("Span",23,0,146,7,0); text("Step",23,0,146,7,1);
 }
+#ifdef TEMPEST_CUSTOM_THEME
+static const char *theme_softkey(void){ return S->pg_val==S->theme? "Customize" : "Select"; }
+static void update_theme_softkey(u32 client){ HDR_SetItemText(WM_GetDlgItem(client,0x85e),0,theme_softkey()); }
+#endif
 __attribute__((minsize)) static void bs_cb(wmmsg_t *m){
   u32 id=(u32)m->MsgId;
   if (id==0x1d){
@@ -2127,11 +2400,12 @@ __attribute__((minsize)) static void bs_cb(wmmsg_t *m){
     HDR_SetTextColor(h,0xFFFFFFFFu); HDR_SetFont(h,FONT16);
     const char *title=S->pg_which==4? "Soft Key Bar" : S->pg_which==3? "PTT Delay" : S->pg_which==2? "Theme" : S->pg_which? "Side Key PTT" : "Band Scope";
 #ifdef TEMPEST_CUSTOM_THEME
-    if (S->pg_which==PAGE_CUSTOM) title="User settings";
+    if (S->pg_which==PAGE_CUSTOM) title=S->theme<CUSTOM_THEME? PROFILE_TITLES[S->theme] : "User settings";
     if (S->pg_which==PAGE_PALETTE) title="Palette";
     if (S->pg_which==PAGE_SWATCHES) title=COLOR_ROLE_NAMES[S->palette_role];
-    if (S->pg_which==PAGE_LED_SWATCHES) title="LED color";
+    if (S->pg_which==PAGE_LED_SWATCHES) title=SCAN_LED_COLOR_TITLE;
     if (S->pg_which==PAGE_PALETTE_RESET) title=RESET_THEME_TITLE;
+    if (S->pg_which==PAGE_DEFAULTS_RESET) title=PROFILE_RESET_TITLE;
 #endif
     HDR_AddItem(h,0xa0,title,0xe);
     h=WM_GetDlgItem(m->hWin,0x80a);
@@ -2148,7 +2422,7 @@ __attribute__((minsize)) static void bs_cb(wmmsg_t *m){
     h=WM_GetDlgItem(m->hWin,0x85e);
     WIN_SetBkColor(h,0xFF00B2EDu); HDR_SetTextColor(h,0xFF000000u); HDR_SetFont(h,FONT_SK);
 #ifdef TEMPEST_CUSTOM_THEME
-    HDR_AddItem(h,0x50,S->pg_which==PAGE_PALETTE_RESET? "Reset" : "Select",0xe);
+    HDR_AddItem(h,0x50,S->pg_which>=PAGE_PALETTE_RESET? "Reset" : S->pg_which==2? theme_softkey() : "Select",0xe);
 #else
     HDR_AddItem(h,0x50,"Select",0xe);
 #endif
@@ -2175,6 +2449,9 @@ __attribute__((minsize)) static void bs_cb(wmmsg_t *m){
     if (S->pg_which!=PAGE_SWATCHES && S->pg_which!=PAGE_LED_SWATCHES)
 #endif
     LB_SetSel(WM_GetDlgItem(m->hWin,0x80a),S->pg_val);
+#ifdef TEMPEST_CUSTOM_THEME
+    if (S->pg_which==2) update_theme_softkey(m->hWin);
+#endif
     if (S->pg_ov) WM_Invalidate(S->pg_ov);            /* D012: repaint our list so the new selected row shows */
     return;
   }
@@ -2189,6 +2466,11 @@ __attribute__((minsize)) static void sk_bar_cb(wmmsg_t *m){
 }
 #ifdef TEMPEST_CUSTOM_THEME
 __attribute__((minsize)) static u32 pg_module(u32 ctx,u32 parent,u32 ev,u32 which);
+static u32 show_save_error(void){
+  S->pg_changed=2;
+  if (S->pg_ov) WM_Invalidate(S->pg_ov);
+  return 1;
+}
 #endif
 __attribute__((minsize)) static u32 bs_key(u32 ctx){
   u16 k=*(volatile u16*)(ctx+0xc); u32 code=k&0xff, ev=k>>8;
@@ -2197,9 +2479,17 @@ __attribute__((minsize)) static u32 bs_key(u32 ctx){
   switch (code){
   case 4: if (ev!=3) break;                         /* Menu: select + save */
 #ifdef TEMPEST_CUSTOM_THEME
-    if (S->pg_which==2 && S->pg_val==4){
-      WM_SendMsg(WM_GetClient(S->pg_hwin),0x401);
-      pg_module(ctx,0,3,PAGE_CUSTOM);
+    if (S->pg_which>=PAGE_CUSTOM && S->theme==CUSTOM_THEME && S->user_reset_pending && !finish_user_reset())
+      return show_save_error();
+    if (S->pg_which==2){
+      if (S->pg_val==S->theme){
+        WM_SendMsg(WM_GetClient(S->pg_hwin),0x401);
+        pg_module(ctx,0,3,PAGE_CUSTOM);
+      } else {
+        th_apply(S->pg_val);
+        update_theme_softkey(S->pg_client);
+        WM_InvalAll(S->pg_hwin); GUI_Exec();
+      }
       return 1;
     }
     if (S->pg_which==PAGE_CUSTOM){
@@ -2214,59 +2504,69 @@ __attribute__((minsize)) static u32 bs_key(u32 ctx){
         pg_module(ctx,0,3,PAGE_LED_SWATCHES);
         return 1;
       }
-      custom_apply(S->pg_val);
+      if (S->pg_val==PROFILE_RESET_ROW){
+        WM_SendMsg(WM_GetClient(S->pg_hwin),0x401);
+        pg_module(ctx,0,3,PAGE_DEFAULTS_RESET);
+        return 1;
+      }
+      if (!custom_apply(S->pg_val)) return show_save_error();
+      S->pg_changed=0;
       WM_InvalAll(S->pg_hwin);
       GUI_Exec();
       return 1;
     }
-    if (S->pg_which==PAGE_PALETTE_RESET){
-      u8 base=PALETTE_IDS[S->pg_val];
-      if (!palette_save(base,1,0)){
-        S->pg_changed=2;
-        if (S->pg_ov) WM_Invalidate(S->pg_ov);
-        return 1;
+    if (S->pg_which==PAGE_DEFAULTS_RESET){
+      int saved;
+      if (S->theme==CUSTOM_THEME) saved=reset_user_defaults();
+      else {
+        profile_defaults();
+        saved=profile_save();
       }
-      S->palette_base=base;
-      S->palette_is_user=S->palette_have=1;
-      S->palette_enabled=0;
-      for (int i=0;i<COLOR_ROLES;i++) S->palette_colors[i]=0;
-      if (!custom_active()) th_apply(CUSTOM_THEME);
-      else if (S->status_window) WM_InvalAll(S->status_window);
+      if (!saved) return show_save_error();
+      WM_SendMsg(WM_GetClient(S->pg_hwin),0x401);
+      pg_module(ctx,0,3,PAGE_CUSTOM);
+      return 1;
+    }
+    if (S->pg_which==PAGE_PALETTE_RESET){
+      if (!palette_save(PALETTE_IDS[S->pg_val],1,0)) return show_save_error();
       WM_InvalAll(S->pg_hwin); GUI_Exec();
       WM_SendMsg(WM_GetClient(S->pg_hwin),0x401);
-      if (S->pg_parent) ((mod_t)S->pg_parent)(ctx,0,3,0);
+      pg_module(ctx,0,3,PAGE_PALETTE);
       return 1;
     }
     if (S->pg_which==PAGE_PALETTE){
-      if (!S->pg_val){
+      if (S->theme==CUSTOM_THEME && S->pg_val==PALETTE_PRESET_ROW){
         u8 next=S->palette_is_user? 0 : custom_preset()+1u;
         if (next==CUSTOM_PALETTE_COUNT && !S->palette_have) next=0;
-        palette_select(next);
+        if (!palette_select(next)) return show_save_error();
+        S->pg_changed=0;
         WM_InvalAll(S->pg_hwin); GUI_Exec();
       } else {
         S->palette_row=S->pg_val;
-        S->palette_role=S->pg_val-1;
         WM_SendMsg(WM_GetClient(S->pg_hwin),0x401);
-        pg_module(ctx,0,3,PAGE_SWATCHES);
+        if (S->theme==CUSTOM_THEME && S->palette_row==PALETTE_RESET_ROW) pg_module(ctx,0,3,PAGE_PALETTE_RESET);
+        else {
+          S->palette_role=S->palette_row-palette_first_color();
+          pg_module(ctx,0,3,PAGE_SWATCHES);
+        }
       }
       return 1;
     }
     if (S->pg_which==PAGE_LED_SWATCHES){
-      S->custom_led_color=S->pg_val;
-      save_scan_options();
+      if (!save_theme_options(S->custom_options,(S->pg_val<<3)|(scan_options()&7u))) return show_save_error();
       WM_SendMsg(WM_GetClient(S->pg_hwin),0x401);
       pg_module(ctx,0,3,PAGE_CUSTOM);
       return 1;
     }
     if (S->pg_which==PAGE_SWATCHES){
       u8 role=S->palette_role, value=S->pg_val;
-      if (value || S->palette_is_user){
-        if (!S->palette_have) S->palette_base=PALETTE_IDS[custom_preset()];
-        S->palette_is_user=S->palette_have=1;
-        S->palette_colors[role]=value;
-        S->palette_enabled=(u16)((S->palette_enabled&~(1u<<role))|((value!=0)<<role));
-        palette_save(S->palette_base,S->palette_is_user,S->palette_colors);
-        if (S->status_window) WM_InvalAll(S->status_window);
+      u8 saved=S->palette_is_user? S->palette_colors[role] : 0;
+      if (value!=saved){
+        u8 colors[COLOR_ROLES];
+        for (int i=0;i<COLOR_ROLES;i++) colors[i]=S->palette_colors[i];
+        colors[role]=value;
+        u8 base=S->palette_have? S->palette_base : PALETTE_IDS[custom_preset()];
+        if (!palette_save(base,1,colors)) return show_save_error();
       }
       WM_SendMsg(WM_GetClient(S->pg_hwin),0x401);
       pg_module(ctx,0,3,PAGE_PALETTE);
@@ -2287,10 +2587,10 @@ __attribute__((minsize)) static u32 bs_key(u32 ctx){
   case 5: if (ev!=3) break;                         /* Exit: back to parent */
     WM_SendMsg(WM_GetClient(S->pg_hwin),0x401);
 #ifdef TEMPEST_CUSTOM_THEME
-    if (S->pg_which>=PAGE_CUSTOM && S->pg_which!=PAGE_PALETTE_RESET){
+    if (S->pg_which>=PAGE_CUSTOM){
       u8 parent=2;
-      if (S->pg_which==PAGE_SWATCHES) parent=PAGE_PALETTE;
-      if (S->pg_which==PAGE_PALETTE || S->pg_which==PAGE_LED_SWATCHES) parent=PAGE_CUSTOM;
+      if (S->pg_which==PAGE_SWATCHES || S->pg_which==PAGE_PALETTE_RESET) parent=PAGE_PALETTE;
+      if (S->pg_which==PAGE_PALETTE || S->pg_which==PAGE_LED_SWATCHES || S->pg_which==PAGE_DEFAULTS_RESET) parent=PAGE_CUSTOM;
       pg_module(ctx,0,3,parent);
       return 1;
     }
@@ -2316,6 +2616,7 @@ __attribute__((minsize)) static u32 pg_module(u32 ctx,u32 parent,u32 ev,u32 whic
 #ifdef TEMPEST_CUSTOM_THEME
     if (which==PAGE_CUSTOM) S->pg_val=0;
     if (which==PAGE_PALETTE_RESET) S->pg_val=user_base_row();
+    if (which==PAGE_DEFAULTS_RESET) S->pg_val=0;
     if (which==PAGE_PALETTE) S->pg_val=S->palette_row;
     if (which==PAGE_SWATCHES) S->pg_val=S->palette_is_user? S->palette_colors[S->palette_role] : 0;
     if (which==PAGE_LED_SWATCHES) S->pg_val=S->custom_led_color;
@@ -2334,15 +2635,10 @@ u32 th_module(u32 ctx,u32 parent,u32 ev,u32 a3){ (void)a3; return pg_module(ctx,
 u32 pd_module(u32 ctx,u32 parent,u32 ev,u32 a3){ (void)a3; return pg_module(ctx,parent,ev,3); }   /* D024 */
 u32 sk_module(u32 ctx,u32 parent,u32 ev,u32 a3){ (void)a3; return pg_module(ctx,parent,ev,4); }   /* D044 */
 
-#ifdef TEMPEST_CUSTOM_THEME
-u32 reset_theme_module(u32 ctx,u32 parent,u32 ev,u32 a3){ (void)a3; return pg_module(ctx,parent,ev,PAGE_PALETTE_RESET); }
-#endif
-
 /* Radio Setting list: stock has 14 items in RAM (names 0x1fff96ac, 12-byte entries 0x1fff96e4).
-   Copies with a 15th item live in free RAM above the stack; the list fill and key handler use them.
-   D020: 16th item "Theme" (entries end exactly at 0x2001B900 = KF_NAMES). */
-#define RS_NAMES ((u32*)0x2001D600)   /* D044: moved (17 items no longer fit below KF_NAMES); 17 x 4 bytes */
-#define RS_ENT   ((u32*)0x2001D650)   /* 17 x 12 bytes -> 0x2001D71C */
+   Copies with Band Scope and Theme live in free RAM above the stack. */
+#define RS_NAMES ((u32*)0x2001D600)   /* 16 x 4 bytes */
+#define RS_ENT   ((u32*)0x2001D650)   /* 16 x 12 bytes -> 0x2001D710 */
 #define KF_NAMES ((u32*)0x2001B900)
 #define KF_ENT   ((u32*)0x2001B940)
 __attribute__((minsize)) void rs_tables(void){
@@ -2350,9 +2646,6 @@ __attribute__((minsize)) void rs_tables(void){
   for (int i=0;i<14;i++){ RS_NAMES[i]=n[i]; RS_ENT[i*3]=e[i*3]; RS_ENT[i*3+1]=e[i*3+1]; RS_ENT[i*3+2]=e[i*3+2]; }
   RS_NAMES[14]=(u32)"Band Scope"; RS_ENT[42]=0; RS_ENT[43]=0; RS_ENT[44]=(u32)bs_module;
   RS_NAMES[15]=(u32)"Theme"; RS_ENT[45]=0; RS_ENT[46]=0; RS_ENT[47]=(u32)th_module;
-#ifdef TEMPEST_CUSTOM_THEME
-  RS_NAMES[16]=(u32)RESET_THEME_TITLE; RS_ENT[48]=0; RS_ENT[49]=0; RS_ENT[50]=(u32)reset_theme_module;
-#endif
 }
 /* D003: Radio Setting -> 5 Key Function: stock 3 items (state 0x1fff9c60: +0xc names, +0x18 12-byte
    entries, handler at +8), copies with a 4th item "Side Key PTT".  D024: 5th item "PTT Delay"; the entry

@@ -2,21 +2,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Append a private font bank to a Tempest Custom theme build."""
 import argparse
+import os
 from hashlib import sha256
 from pathlib import Path
 from struct import pack
 
 from replace_display_font import FONTS, FLASH_BASE, STOCK_SHA256, glyphs_by_slot, replace_fonts
 from native_radio_digits import native_digits
-from hinted_verdana import verdana_digits_and_labels
+from hinted_display_font import build_typeface_bank
 
 
-BANK_ADDRESS = 0x7B200
+BANK_ADDRESS = 0x7BC00
 MAX_FONT_RANGES = 48
-NATIVE_BANK_ADDRESS = 0x7B200
-VERDANA_DIGITS_ADDRESS = 0x7B300
-VERDANA_BANK_ADDRESS = 0x7B900
-VERDANA_AA_ADDRESS = 0x7F000
+TYPEFACE_BANK_ADDRESS = 0x7C200
 BANK_MAGIC = 0x31544643
 FLASH_END = 0x80000
 
@@ -60,23 +58,23 @@ def pack_bank(firmware, address, updated, spans):
     return out
 
 
-def append_bank(stock, firmware, font_path):
+def append_bank(stock, firmware, font_path, *, micro_weight=500):
     if sha256(stock).hexdigest()!=STOCK_SHA256:
         raise ValueError('Expected HA1UV stock V1.01.14.002')
     if firmware[0x3c:0x40]==stock[0x3c:0x40]:
         raise ValueError('Custom theme hooks are missing from the firmware')
-    kind,path=font_path.split(':',1) if font_path.startswith('verdana:') else (font_path,None)
-    if kind in ('native-digits','verdana'):
+    kind, separator, path = font_path.partition(':')
+    has_typeface = separator and kind in ('tahoma', 'verdana', 'micro-grotesk')
+    if font_path == 'native-digits' or has_typeface:
         updated,changed,spans=native_digits(stock)
-        address=VERDANA_DIGITS_ADDRESS if kind=='verdana' else NATIVE_BANK_ADDRESS
-        firmware=pack_bank(firmware,address,updated,spans)
-        if kind=='verdana':
-            updated,n,spans,aa=verdana_digits_and_labels(stock,path)
-            firmware=pack_bank(firmware,VERDANA_BANK_ADDRESS,updated,spans)
-            aa_offset=VERDANA_AA_ADDRESS-FLASH_BASE
-            if len(firmware)>aa_offset or VERDANA_AA_ADDRESS+len(aa)>FLASH_END:
-                raise ValueError('The Verdana antialiasing bank does not fit in flash')
-            firmware=firmware.ljust(aa_offset,b'\xff')+aa
+        firmware=pack_bank(firmware,BANK_ADDRESS,updated,spans)
+        if has_typeface:
+            weight = micro_weight if kind == 'micro-grotesk' else None
+            bank,n=build_typeface_bank(stock,path,TYPEFACE_BANK_ADDRESS,weight=weight)
+            offset=TYPEFACE_BANK_ADDRESS-FLASH_BASE
+            if len(firmware)>offset or TYPEFACE_BANK_ADDRESS+len(bank)>FLASH_END:
+                raise ValueError('The display typeface bank does not fit in flash')
+            firmware=firmware.ljust(offset,b'\xff')+bank
             changed+=n
         return firmware,changed
     updated,changed=replace_fonts(stock,Path(font_path))
@@ -98,10 +96,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('stock', type=Path)
     parser.add_argument('firmware', type=Path)
-    parser.add_argument('font', help='native-digits or a local font path')
+    parser.add_argument('font', help='native-digits, tahoma:PATH, verdana:PATH, micro-grotesk:PATH, or a local font path')
     parser.add_argument('output', type=Path)
+    parser.add_argument('--micro-weight', type=int, default=os.environ.get('TEMPEST_MICRO_GROTESK_WEIGHT', 500),
+                        help='Micro Grotesk weight, from 100 to 900 (default: 500)')
     args = parser.parse_args()
-    image, changed = append_bank(args.stock.read_bytes(), args.firmware.read_bytes(), args.font)
+    if not 100 <= args.micro_weight <= 900:
+        parser.error('Micro Grotesk weight must be between 100 and 900')
+    image, changed = append_bank(args.stock.read_bytes(), args.firmware.read_bytes(), args.font,
+                                 micro_weight=args.micro_weight)
     with args.output.open('xb') as output:
         output.write(image)
     print(f'{args.output}: {changed} alternate glyph bitmaps, {len(image)} bytes')

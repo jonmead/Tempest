@@ -67,8 +67,8 @@ put(0x39ab8,asm('bl #0x2b670',0x39ab8),asm(f'bl #{SYM["popup_hook"]}',0x39ab8)) 
 put(0x14860,asm('bl #0x19148',0x14860),asm(f'bl #{SYM["fill_hook"]}',0x14860))
 put(0x1930e,asm('bl #0x19148',0x1930e),asm(f'bl #{SYM["fill_hook"]}',0x1930e))
 put(0x192fe,asm('bl #0x1925c',0x192fe),asm(f'bl #{SYM["bg_hook"]}',0x192fe))
-# Radio Setting: Band Scope and Theme, plus Reset theme to... in the User build.
-rs_count = 17 if 'reset_theme_module' in SYM else 16
+# Radio Setting: Band Scope and Theme.
+rs_count = 16
 put(0x15920,asm('ldr.w r8, [pc, #0x240]',0x15920),asm(f'b.w #{SYM["rs_fill_glue"]}',0x15920))
 put(0x15944,asm('cmp r4, #0xe',0x15944),asm(f'cmp r4, #{rs_count}',0x15944))
 put(0x159ea,asm('add.w r8, r5, #0x44',0x159ea),asm(f'b.w #{SYM["rs_key_glue"]}',0x159ea))
@@ -79,9 +79,9 @@ put(0x15aa2,asm('cmp r7, #0xe',0x15aa2),asm(f'cmp r7, #{rs_count}',0x15aa2))
 if 'custom_font_glue' in SYM:
     for addr in (0x401ba, 0x401f0, 0x402fc):
         put(addr, asm('bl #0x45744', addr), asm(f'bl #{SYM["custom_font_glue"]}', addr))
-if 'custom_verdana_face_glue' in SYM:
+if 'custom_typeface_glue' in SYM:
     put(0x42be0, asm('push {r4, r5, r6, lr}; mov r4, r0', 0x42be0),
-        asm(f'b.w #{SYM["custom_verdana_face_glue"]}', 0x42be0))
+        asm(f'b.w #{SYM["custom_typeface_glue"]}', 0x42be0))
 if 'custom_systick_glue' in SYM:
     for addr in (0x34aa6, 0x34ac4, 0x34af0, 0x34afe):
         put(addr, asm('bl #0x34a7c', addr), asm(f'bl #{SYM["custom_scan_pa9"]}', addr))
@@ -90,7 +90,9 @@ if 'custom_systick_glue' in SYM:
         asm(f'bl #{SYM["custom_scan_interval_glue"]}; nop', 0x3966e))
     put(0x1c1d0, struct.pack('<I', 0x1beab), struct.pack('<I', SYM['custom_status_cb']|1))
     put(0x45208, asm('bl #0x52a24', 0x45208), asm(f'bl #{SYM["custom_status_button"]}', 0x45208))
+    put(0x44be6, asm('mov r0, r5; blx r4', 0x44be6), asm(f'bl #{SYM["custom_card_paint_glue"]}', 0x44be6))
     put(0x485ce, asm('b.w #0x53e08', 0x485ce), asm(f'b.w #{SYM["custom_status_text"]}', 0x485ce))
+    put(0x53e78, asm('bl #0x4138c', 0x53e78), asm(f'bl #{SYM["custom_vfo_name_draw"]}', 0x53e78))
     put(0x67bdc, struct.pack('<I', 0x4e1c9), struct.pack('<I', SYM['custom_status_bitmap24']|1))
     put(0x403c, struct.pack('<I', 0x13e17), struct.pack('<I', SYM['custom_systick_glue']|1))
 # D020: themes - bitmap palette entries are recoloured too (GUI palette -> index loop at 0x45c4c);

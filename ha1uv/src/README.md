@@ -81,26 +81,43 @@ TEMPEST_CUSTOM_THEME=1 TEMPEST_CUSTOM_FONT=native-digits \
 ./build.sh /path/to/HA1UV_V1.01.14.002_20260422.bin out --test
 ```
 
-For the private Verdana comparison, set `TEMPEST_CUSTOM_FONT=verdana:/path/to/verdana.ttf`
-using your locally installed font. The 16-pixel menu text and soft keys use
-Verdana with grayscale edge blending. The other supported sizes use fitted,
-hinted 1-bit glyphs. **Font** cycles Stock, Radio digits, and, when supplied, Verdana. The normal release build still
-verifies the upstream P003U hash.
+For a local one-bit typeface, install `fonttools` in the build environment and
+set `TEMPEST_CUSTOM_FONT=tahoma:/path/to/Tahoma.ttf` or
+`TEMPEST_CUSTOM_FONT=verdana:/path/to/verdana.ttf`. Tempest builds each face at
+its display size and supplies the original renderer with its own spacing and
+equal-width digits. The 8- and 10-pixel labels and soft keys use Stock faces.
+**Font** cycles Stock, Radio digits, and the supplied typeface. The normal
+release build still verifies the upstream P003U hash.
 
-Under **Radio Setting → Theme**, choose **User** and open the indented
-**User settings** entry.
+To try Micro Grotesk, install `fonttools` in the build environment and set
+`TEMPEST_CUSTOM_FONT='micro-grotesk:/path/to/MicroGrotesk[wght].ttf'`. The
+build uses weight 500 by default. Set `TEMPEST_MICRO_GROTESK_WEIGHT=600` or
+`700` to compare heavier strokes. Punctuation that is absent from the font
+uses stock bitmaps. [Micro Grotesk source and license](https://github.com/eliheuer/micro-grotesk)
 
-- **Palette** opens the swatches for the main UI, menus, each VFO, the
+Under **Radio Setting → Theme**, highlight **Stock**, **Dark**, **Tactical**,
+or **User** and press **Select** to activate it. On the active row, the key
+changes to **Customize**. Stock, Dark, and Tactical save their own colors and
+switches, and show **(Customized)** if they differ from their defaults.
+
+Choose **Customize** on **User** for the preset picker and the shared User palette.
+**Reset to Defaults** at the end of each Customize page restores the active
+theme's colors and toggles after confirmation.
+
+- **Palette (name)** shows the current palette and opens the swatches for the main UI, menus, each VFO, the
   selected and receiving cards, and the top status bar. Its first row cycles
   presets. Editing a swatch switches to **User** and saves your overrides.
   You can switch to a named preset and return to **User** to restore them.
   The first swatch restores the base preset for that color role.
-- **Reset theme to...** is directly below **Theme** in **Radio Setting**.
-  Press **Menu** to replace the User colors with the selected palette and
-  activate **User**. Press **Exit** to keep your saved colors.
+- **Reset theme to...** is inside **Palette**, directly below the preset
+  selector. Press **Menu** to replace the User colors with the selected
+  palette and activate **User**. Press **Exit** to return to the palette
+  without changing the saved colors.
 - **Minimal view** shows the channel name, or the frequency in frequency
   mode, and hides the extra VFO labels. **S-meter: Off** reclaims the 16-pixel
   signal strip while leaving the TX power display available.
+- In single VFO, a long channel name can wrap to two centered lines at the
+  largest size the card can fit.
 - **RX/TX screen** is off by default. Turn it on to show the active channel
   across the main display during receive or transmit. The top status bar
   stays visible.
@@ -109,9 +126,9 @@ Under **Radio Setting → Theme**, choose **User** and open the indented
 - **VFO cards** defaults to Floating. It uses the Menu background swatch as
   the main canvas and keeps the selected VFO and receiving VFO colors. Choose
   Stock to restore the edge-to-edge layout.
-- **Scan LED: Dim blink** switches between fixed half-duty brightness and
-  off at about half the stock blink rate. **LED color** offers red, green, and
-  mixtures supported by the two channels.
+- **Scan LED: Dim blink** blinks at about one-quarter the Stock rate and
+  drives the LED at one-quarter duty during each flash. **Scan LED color**
+  offers red, green, and mixtures supported by the two channels.
   **Scan speed: Fast** is a separate option for idle channels without RX tones.
   Stock scan speed is the default.
 
