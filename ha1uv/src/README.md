@@ -72,6 +72,83 @@ python3 tools/ha1g_patch.py apply STOCK.bin MYBUILD.ha1gpatch.json OUT.bin
 If you share a changed version, the GPL asks you to share its source too. Contributions are welcome,
 see [CONTRIBUTING.md](https://github.com/Tempitor/Tempest/blob/main/CONTRIBUTING.md).
 
+## User theme build
+
+In WSL, use the same toolchain as the release build.
+
+```sh
+TEMPEST_CUSTOM_THEME=1 TEMPEST_CUSTOM_FONT=native-digits \
+./build.sh /path/to/HA1UV_V1.01.14.002_20260422.bin out --test
+```
+
+For the private Verdana comparison, set `TEMPEST_CUSTOM_FONT=verdana:/path/to/verdana.ttf`
+using your locally installed font. This adds hinted 1-bit Verdana glyphs that
+fit the existing cells. Unchanged glyphs come from Stock. **Font** cycles Stock,
+Radio digits, and, when supplied, Verdana. The normal release build still
+verifies the upstream P003U hash.
+
+Under **Radio Setting → Theme**, choose **User** and open the indented
+**User settings** entry.
+
+- **Palette** opens the swatches for the main UI, menus, each VFO, the
+  selected and receiving cards, and the top status bar. Its first row cycles
+  presets. Editing a swatch switches to **User** and saves your overrides.
+  You can switch to a named preset and return to **User** to restore them.
+  The first swatch restores the base preset for that color role.
+- **Reset theme to...** is directly below **Theme** in **Radio Setting**.
+  Press **Menu** to replace the User colors with the selected palette and
+  activate **User**. Press **Exit** to keep your saved colors.
+- **Minimal view** shows the channel name, or the frequency in frequency
+  mode, and hides the extra VFO labels. **S-meter: Off** reclaims the 16-pixel
+  signal strip while leaving the TX power display available.
+- **RX/TX screen** is off by default. Turn it on to show the active channel
+  across the main display during receive or transmit. The top status bar
+  stays visible.
+- **Main soft keys** hides Menu and Exit on the User main screen by default.
+  The physical keys and the menu screens keep their normal behavior.
+- **VFO cards** defaults to Floating. It uses the Menu background swatch as
+  the main canvas and keeps the selected VFO and receiving VFO colors. Choose
+  Stock to restore the edge-to-edge layout.
+- **Scan LED: Dim blink** switches between fixed half-duty brightness and
+  off at about half the stock blink rate. **LED color** offers red, green, and
+  mixtures supported by the two channels.
+  **Scan speed: Fast** is a separate option for idle channels without RX tones.
+  Stock scan speed is the default.
+
+## Theme preview
+
+After building the User firmware, generate a standalone HTML preview with
+its matching symbol file:
+
+\`\`\`sh
+python3 tools/preview_themes.py out/<firmware>.bin \
+  tools/vfo3/scope/scope_cave.sym out/theme-preview.html
+\`\`\`
+
+The preview runs the firmware color mapping in Unicorn and quantizes it to
+RGB565. The demo channel data, fonts and widget drawing are illustrative.
+
+## Named builds and direct flashing
+
+For local builds or CI, set `TEMPEST_ARTIFACT_NAME` to the output filename
+and run the existing emulator checks. For example, from `ha1uv/src`:
+
+```sh
+TEMPEST_ARTIFACT_NAME=HA1UV_User_Colors_Minimal_Radio-Digits.bin \
+TEMPEST_CUSTOM_THEME=1 TEMPEST_CUSTOM_FONT=native-digits \
+./build.sh /path/to/HA1UV_V1.01.14.002_20260422.bin out --test
+```
+
+A successful named build writes the `.bin` and its `.bin.sha256` manifest.
+The stock firmware is the local input.
+
+From the repo root, run
+`python3 flasher/build_direct.py /path/to/Tempest-Direct-Flasher.html` once.
+Open that HTML file in Chrome or Edge and choose the finished `.bin`. The
+page shows the selected file's name, size, and SHA-256 before sending its bytes
+over Web Serial. It accepts descriptive filenames and can be reused for later
+builds without regenerating the page.
+
 ## License
 
 GPL-3.0-or-later, copyright Tempitor. See

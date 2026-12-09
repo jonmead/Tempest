@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tempest theme preview</title>
+<style>
+  * { box-sizing: border-box; }
+  :root { font-family: "Segoe UI", system-ui, sans-serif; color: #192338; background: #eef1f6; }
+  body { margin: 0; }
+  main { max-width: 1240px; margin: auto; padding: 42px 28px; }
+  h1 { font-size: clamp(24px,4vw,40px); letter-spacing: -.035em; margin: 0; }
+  header p { margin: 8px 0 24px; color: #4a5a73; }
+  .controls, .control { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .controls { gap: 16px 26px; margin-bottom: 24px; }
+  label { font-size: .86rem; font-weight: 650; }
+  select { font: inherit; font-size: .9rem; color: inherit; padding: 8px 10px; border: 1px solid #b3bfd2;
+    border-radius: 7px; background: white; }
+  select:focus-visible { outline: 2px solid #2151be; outline-offset: 2px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(218px, 1fr)); gap: 16px; }
+  article { background: #fff; border: 1px solid #d6deeb; border-radius: 12px; padding: 14px; }
+  h2 { margin: 0 0 10px; font-size: 16px; }
+  canvas { display: block; width: 100%; max-width: 320px; height: auto; margin: auto;
+    image-rendering: pixelated; border: 1px solid #273347; border-radius: 5px; }
+  .legend { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; margin-top: 12px;
+    font-size: .72rem; color: #374761; }
+  .legend span { display: flex; align-items: center; gap: 5px; }
+  .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 1px solid #57647a; }
+  @media(max-width: 540px) { main { padding: 26px 16px; } .grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Tempest theme preview</h1>
+    <p>Compare the built-in palettes on a 160 &times; 128 display. Text and icons are schematic.</p>
+  </header>
+  <div class="controls">
+    <div class="control"><label for="view">Screen</label><select id="view">
+      <option value="main">Main</option><option value="rx">Receive</option>
+      <option value="tx">Transmit</option><option value="menu">Radio Setting</option>
+    </select></div>
+    <div class="control"><label for="details">Labels</label><select id="details">
+      <option value="full">Full</option><option value="minimal">Minimalist</option>
+    </select></div>
+    <div class="control"><label for="vfos">VFOs</label><select id="vfos">
+      <option value="1">1</option><option value="2" selected>2</option><option value="3">3</option>
+    </select></div>
+  </div>
+  <div class="grid" id="palettes"></div>
+</main>
+<script>
+const data = /* FIRMWARE_PALETTES */ [];
+const gpioIcons = {
+  antenna: ['1111111','0100010','0010100','0001000','0001000','0001000','0001000','0001000','0001000','0001000','0001000'],
+  scan: ['0100010','1100011','0110110','0011100','0110110','1100011','0100010']
+};
+const channels = [
+  ['A', 'Trail Repeater', '462.6750', 'CH-17  CTC  H'],
+  ['B', 'Base Camp', '462.5625', 'CH-1   DCS  L'],
+  ['C', 'Weather', '162.5500', 'CH-26        L']
+];
+const controls = ['view', 'details', 'vfos'].map(id => document.getElementById(id));
+const gallery = document.getElementById('palettes');
+const cards = data.map(({name, colors}) => {
+  const article = document.createElement('article');
+  const heading = document.createElement('h2');
+  heading.textContent = name;
+  const display = document.createElement('canvas');
+  display.width = 160;
+  display.height = 128;
+  display.setAttribute('role', 'img');
+  const legend = document.createElement('div');
+  legend.className = 'legend';
+  for (const [label, role] of [['Status', 'statusBg'], ['Canvas', 'menu'], ['Selected VFO', 'selected'], ['Receive', 'rx']]) {
+    const item = document.createElement('span');
+    const chip = document.createElement('i');
+    chip.style.backgroundColor = colors[role];
+    item.title = colors[role];
+    item.append(chip, label);
+    legend.append(item);
+  }
+  article.append(heading, display, legend);
+  gallery.append(article);
+  return {name, colors, display};
+});
+
+function shadowColor(hex) {
+  const bg = [1, 3, 5].map(i => parseInt(hex.slice(i, i+2), 16));
+  const deep = bg[0]*3 + bg[1]*6 + bg[2] < 240;
+  const shade = deep ? [100, 100, 116] : [0, 0, 0];
+  return 'rgb(' + bg.map((value, i) => Math.round((3*value + shade[i])/4)).join(',') + ')';
+}
+
+function render({name, colors, display}) {
+  const [view, labels, count] = controls.map(control => control.value);
+  const minimal = labels === 'minimal';
+  const ctx = display.getContext('2d');
+  const rect = (x,y,w,h,color) => { ctx.fillStyle = color; ctx.fillRect(x,y,w,h); };
+  const line = (value,x,y,size,color,align='left',weight=400) => {
+    ctx.fillStyle = color;
+    ctx.font = weight + ' ' + size + 'px Verdana, sans-serif';
+    ctx.textAlign = align;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(value,x,y,146);
+  };
+  const icon = (rows,x,y,color) => rows.forEach((row,j) => [...row].forEach((pixel,i) => {
+    if (pixel === '1') rect(x+i,y+j,1,1,color);
+  }));
+
+  display.setAttribute('aria-label', name + ', ' + view + ' screen, ' + labels + ' labels');
+  rect(0,0,160,128,colors.menu);
+  rect(0,0,160,16,colors.statusBg);
+  icon(gpioIcons.antenna,3,2,colors.statusInk);
+  [3,5,8,11].forEach((height,i) => rect(13+i*3,13-height,2,height,colors.statusInk));
+  icon(gpioIcons.scan,119,4,colors.statusInk);
+  rect(134,2,24,11,colors.statusInk);
+  rect(135,3,22,9,colors.statusBg);
+  rect(132,5,2,5,colors.statusInk);
+  [137,142,147,152].forEach(x => rect(x,4,3,7,colors.statusInk));
+
+  if (view === 'menu') {
+    rect(0,16,160,112,colors.background);
+    rect(0,16,160,18,colors.menu);
+    line('Radio Setting',8,25,11,colors.selectedInk,'left',700);
+    const rows = ['Display Mode','Band Setting','Band Scope','Theme','Reset theme to...'];
+    rows.forEach((row,i) => {
+      if (i===3) rect(4,36+15*i,152,14,colors.menu);
+      line(row,10,43+15*i,9,i===3?colors.selectedInk:colors.ink);
+    });
+    line('Select',10,121,8,colors.dim);
+    line('Exit',150,121,8,colors.dim,'right');
+    return;
+  }
+  if (view === 'rx' || view === 'tx') {
+    const tx = view === 'tx';
+    const fg = tx ? colors.selectedInk : colors.rxInk;
+    rect(0,16,160,112,tx?colors.tx:colors.rx);
+    line(tx?'TRANSMITTING':'RECEIVING',80,32,9,fg,'center',700);
+    line(channels[0][1],80,62,15,fg,'center',700);
+    line(tx?'HIGH POWER':'462.67500',80,99,10,fg,'center');
+    return;
+  }
+
+  const n = Number(count);
+  const shadow = shadowColor(colors.menu);
+  const top = 18;
+  const step = Math.floor(110/n);
+  for (let i=0; i<n; i++) {
+    const y = top + step*i;
+    const h = step-5;
+    const [, channel, frequency, metadata] = channels[i];
+    const bg = i===0?colors.selected:colors.background;
+    const fg = i===0?colors.selectedInk:colors.ink;
+    rect(6,y+2,150,h,shadow);
+    rect(4,y,150,h,bg);
+    if (minimal) line(channel,79,y+h/2,n===3?12:17,fg,'center',700);
+    else {
+      line(channel,12,y+(n===3?10:16),n===3?11:15,fg,'left',700);
+      line(metadata,12,y+h-8,7,fg);
+      line(frequency,146,y+h-8,8,fg,'right');
+    }
+  }
+}
+
+function update() {
+  const main = controls[0].value === 'main';
+  controls[1].disabled = !main;
+  controls[2].disabled = !main;
+  cards.forEach(render);
+}
+controls.forEach(control => control.addEventListener('change', update));
+update();
+</script>
+</body>
+</html>

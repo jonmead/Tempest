@@ -5,6 +5,52 @@
   .section .text.start,"ax"
   .global CFG
   .align 2
+#ifdef TEMPEST_CUSTOM_THEME
+  .section .text.custom_theme,"ax"
+#ifdef TEMPEST_FONT_BANK
+  .global custom_font_glue
+  .thumb_func
+custom_font_glue:
+  push {r0, r1, r2, r3, r4, lr}
+  ldr r0, [sp, #40]      @ original stack argument at sp+16: glyph bitmap
+  bl custom_font_bitmap
+  str r0, [sp, #40]
+  pop.w {r0, r1, r2, r3, r4, lr}
+  ldr ip, =0x45745
+  bx ip
+  .ltorg
+
+#endif
+  .global custom_scan_status_glue
+  .thumb_func
+custom_scan_status_glue:
+  mov r0, r5
+  ldrb r1, [r4, #1]
+  pop.w {r4, r5, r6, lr}
+  b.w custom_scan_status
+
+  .global custom_scan_interval_glue
+  .thumb_func
+custom_scan_interval_glue:
+  push {r1, lr}
+  mov r0, r6
+  bl custom_scan_interval
+  mov r2, r0
+  pop.w {r1, lr}
+  udiv r0, r1, r2
+  bx lr
+
+  .global custom_systick_glue
+  .thumb_func
+custom_systick_glue:
+  push {r4, lr}
+  bl custom_systick
+  pop.w {r4, lr}
+  ldr ip, =0x13e17
+  bx ip
+  .ltorg
+  .section .text.start,"ax"
+#endif
 CFG:
   .word 0x31504353    @ magic 'SCP1'
   .word 1             @ enable

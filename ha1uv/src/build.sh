@@ -26,6 +26,18 @@ check() {
   echo "  ok  $(basename "$1")  $got"
 }
 
+NAME=HA1UV_V1.01.14.002_P003U.bin
+if [ "${TEMPEST_CUSTOM_THEME:-}" = 1 ] || [ -n "${TEMPEST_CUSTOM_FONT:-}" ]; then
+  NAME=HA1UV_V1.01.14.002_P003U-Custom.bin
+fi
+NAME=${TEMPEST_ARTIFACT_NAME:-$NAME}
+case "$NAME" in
+  */*|*\\*|.bin) echo "Invalid firmware artifact name: $NAME" >&2; exit 1 ;;
+  *.bin) ;;
+  *) echo "Firmware artifact name must end in .bin: $NAME" >&2; exit 1 ;;
+esac
+P003U="$OUT/$NAME"
+
 echo "== stock"
 check "$STOCK" $STOCK_SHA
 
@@ -47,11 +59,20 @@ echo "== 5/6 Tempest boot logo (shows v1.1.0)"
 HA1UV_IMG="$STOCK" python3 "$T/vfo3/logo/build_logo.py" "$OUT/vfo3.bin" "$OUT/logo.bin" >/dev/null 2>&1
 
 echo "== 6/6 HA1UV: 3-VFO view on a UV radio"
-python3 "$T/vfo3/uv_vfo_count.py" "$OUT/logo.bin" "$OUT/HA1UV_V1.01.14.002_P003U.bin" >/dev/null
-
-echo "== result"
-check "$OUT/HA1UV_V1.01.14.002_P003U.bin" $P003U_SHA
-P003U="$OUT/HA1UV_V1.01.14.002_P003U.bin"
+if [ -n "${TEMPEST_CUSTOM_FONT:-}" ]; then
+  python3 "$T/vfo3/uv_vfo_count.py" "$OUT/logo.bin" "$OUT/custom_code.bin" >/dev/null
+  echo "== Custom theme font bank"
+  python3 "$T/custom_theme_image.py" "$STOCK" "$OUT/custom_code.bin" "$TEMPEST_CUSTOM_FONT" "$P003U"
+  rm -f "$OUT/custom_code.bin"
+else
+  python3 "$T/vfo3/uv_vfo_count.py" "$OUT/logo.bin" "$P003U" >/dev/null
+  echo "== result"
+  if [ "${TEMPEST_CUSTOM_THEME:-}" = 1 ]; then
+    echo "  $(basename "$P003U")  $(sha "$P003U")"
+  else
+    check "$P003U" $P003U_SHA
+  fi
+fi
 if [ $TEST = 1 ]; then
   echo "== tests"
   run() { if python3 "$@" > "$OUT/test.log" 2>&1; then echo "  ok  $(basename "$1")"; else cat "$OUT/test.log"; echo "FAIL: $1" >&2; exit 1; fi; }
@@ -65,5 +86,12 @@ if [ $TEST = 1 ]; then
   HA1UV_IMG="$STOCK" run "$T/vfo3/logo/verify_logo.py" "$OUT/vfo3.bin" "$OUT/logo.bin"
   rm -f "$OUT/test.log"
 fi
+if [ -n "${TEMPEST_ARTIFACT_NAME:-}" ]; then
+  printf '%s  %s\n' "$(sha "$P003U")" "$NAME" > "$P003U.sha256"
+fi
 rm -f "$OUT/mon.bin" "$OUT/scope.bin" "$OUT/vfo3.bin" "$OUT/logo.bin"
-echo "Built $OUT/HA1UV_V1.01.14.002_P003U.bin (identical to release ha1uv-v1.1.0)."
+if [ "${TEMPEST_CUSTOM_THEME:-}" = 1 ] || [ -n "${TEMPEST_CUSTOM_FONT:-}" ]; then
+  echo "Built $P003U (Custom theme experiment)."
+else
+  echo "Built $P003U (identical to release ha1uv-v1.1.0)."
+fi
