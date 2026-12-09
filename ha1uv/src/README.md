@@ -126,8 +126,8 @@ theme's colors and toggles after confirmation.
 - **Main soft keys** hides Menu and Exit on the User main screen by default.
   The physical keys and the menu screens keep their normal behavior.
 - **VFO cards** defaults to Floating. It uses the Menu background swatch as
-  the main canvas and keeps the selected VFO and receiving VFO colors. Choose
-  Stock to restore the edge-to-edge layout.
+  the main canvas, with rounded corners and a small shadow. It keeps the
+  selected and receiving VFO colors. Choose Stock for edge-to-edge cards.
 - **Scan LED: Dim blink** blinks at about one-quarter the Stock rate and
   drives the LED at one-quarter duty during each flash. **Scan LED color**
   offers red, green, and mixtures supported by the two channels.

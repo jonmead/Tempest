@@ -2033,23 +2033,58 @@ static u8 str_sig(const char *b,int x){ u32 h=7u+(u32)x; while (*b) h=h*31u+(u8)
 static void tag_drop(int k){ u32 *hw= k? &S->hw_bw : &S->hw_tag; if (*hw){ u32 h=*hw; *hw=0; WM_DeleteWin2(h); } if (k) S->bw_slot=0xff; else S->tag_slot=0xff; }
 static int win_rect(u32 h,s16 *r){ u8 *p=ALLOC_LockH(h); if (!p) return 0; for (int i=0;i<4;i++) r[i]=((s16*)p)[i]; ALLOC_UnlockH(&p); return 1; }
 #ifdef TEMPEST_CUSTOM_THEME
+static u32 card_canvas(void){ return th_map(color_choice(COLOR_MENU_BG,C_BAR),1); }
+static u32 card_shadow(u32 canvas){ return mix(canvas,lum(canvas)<240? 0xFF646474u : C_FG); }
+/* Floating card colors are already mapped to the active palette. */
+static u32 card_rgb(u32 color){ return (color&0xffffffu)|0xfd000000u; }
+
+/* Match the card mask and its shadows on the one-pixel display grid. */
+static const u8 CARD_CORNER_INSET[]={4,2,1,1};
+enum { CARD_CORNER_ROWS=sizeof(CARD_CORNER_INSET) };
+static void fill_rounded_card(u32 color,int x0,int y0,int x1,int y1){
+  GUI_SetColor(color);
+  for (int row=0;row<CARD_CORNER_ROWS;row++){
+    int inset=CARD_CORNER_INSET[row];
+    GUI_FillRect(x0+inset,y0+row,x1-inset,y0+row);
+    GUI_FillRect(x0+inset,y1-row,x1-inset,y1-row);
+  }
+  GUI_FillRect(x0,y0+CARD_CORNER_ROWS,x1,y1-CARD_CORNER_ROWS);
+}
+static void paint_card_corners(int right,int bottom){
+  u32 canvas=card_canvas(), shadow=card_shadow(canvas);
+  GUI_SetColor(card_rgb(canvas));
+  for (int row=0;row<CARD_CORNER_ROWS;row++){
+    int edge=CARD_CORNER_INSET[row]-1;
+    GUI_FillRect(0,row,edge,row);
+    GUI_FillRect(right-edge,row,right,row);
+    GUI_FillRect(0,bottom-row,edge,bottom-row);
+  }
+
+  /* The bottom-right cutout exposes the shadow, with the very tip over
+     its softer two-pixel layer. */
+  GUI_SetColor(card_rgb(shadow));
+  for (int row=0;row<CARD_CORNER_ROWS;row++)
+    GUI_FillRect(right+1-CARD_CORNER_INSET[row],bottom-row,right-(row==0),bottom-row);
+  GUI_SetColor(card_rgb(mix(canvas,shadow)));
+  GUI_FillRect(right,bottom,right,bottom);
+}
 static void paint_card_backdrop(void){
-  u32 canvas=th_map(color_choice(COLOR_MENU_BG,C_BAR),1);
-  fill(TRAW(canvas),0,0,159,111);
+  u32 canvas=card_canvas();
+  fill(card_rgb(canvas),0,0,159,111);
   s16 root[4], card[4];
   if (!win_rect(S->hdlg,root)) return;
-  u32 shadow=mix(canvas,lum(canvas)<240? 0xFF646474u : C_FG);
+  u32 shadow=card_shadow(canvas), soft=card_rgb(mix(canvas,shadow));
   for (u8 i=0;i<S->layout && i<3;i++){
     u32 h=WM_GetDlgItem(S->hdlg,0x85b+i);
     if (!h || !win_rect(h,card) || card[0]-root[0]!=VFO_CARD_MARGIN) continue;
     int x0=card[0]-root[0], y0=card[1]-root[1], x1=card[2]-root[0], y1=card[3]-root[1];
-    fill(TRAW(mix(canvas,shadow)),x0+VFO_CARD_SHADOW,y0+VFO_CARD_SHADOW,
-         x1+VFO_CARD_SHADOW,y1+VFO_CARD_SHADOW);
-    fill(TRAW(shadow),x0+1,y0+1,x1+1,y1+1);
+    fill_rounded_card(soft,x0+VFO_CARD_SHADOW,y0+VFO_CARD_SHADOW,
+                     x1+VFO_CARD_SHADOW,y1+VFO_CARD_SHADOW);
+    fill_rounded_card(card_rgb(shadow),x0+1,y0+1,x1+1,y1+1);
   }
 }
 void custom_card_paint(u32 h,void (*stock_paint)(u32)){
-  if (S->hdlg && floating_cards() && theme_palette()==2){
+  if (S->hdlg && floating_cards()){
     for (u8 slot=0;slot<S->layout && slot<3;slot++){
       if (h!=WM_GetDlgItem(S->hdlg,0x85b+slot)) continue;
       u8 *card=ALLOC_LockH(h);
@@ -2058,9 +2093,13 @@ void custom_card_paint(u32 h,void (*stock_paint)(u32)){
       int right=r[2]-r[0], bottom=r[3]-r[1];
       u32 paper=*(const u32*)(card+0x38);
       ALLOC_UnlockH(&card);
-      /* The stock HEADER bevel is mapped to bright text colors in Tactical.
-         Paint the card's paper to its inset bounds, with the shadow outside. */
-      fill(paper>>24==0xfd? paper : TBG(paper),0,0,right,bottom);
+      if (right+1!=VFO_CARD_WIDTH || bottom<2*CARD_CORNER_ROWS) break;
+      /* Tactical uses a flat fill. Other palettes keep the stock bevel. */
+      if (theme_palette()==2) fill(paper>>24==0xfd? paper : TBG(paper),0,0,right,bottom);
+      else stock_paint(h);
+
+      /* The HEADER is opaque. Restore the backdrop in the clipped corners. */
+      paint_card_corners(right,bottom);
       return;
     }
   }

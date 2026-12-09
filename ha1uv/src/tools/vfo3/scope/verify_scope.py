@@ -1661,25 +1661,75 @@ if 'custom_systick_glue' in SYM:
         menu_key(4)
     check('Tactical is selected inside the User palette',first_label()==b'Preset: Tactical')
     card_handle,card_ptr,stock_paint=0x965,0x20009200,0x7ffe8
+    root_handle,=struct.unpack('<I',rd(S+148,4))
+    root_ptr=card_ptr+0x80
+    mu.mem_write(root_ptr,struct.pack('<hhhh',0,16,159,127))
     mu.mem_write(card_ptr,struct.pack('<hhhh',5,21,152,88))
     mu.mem_write(card_ptr+0x38,struct.pack('<I',0xff0000ff))
     stock_calls=[]
     def card_item(uc,a,size,user): ret(uc,card_handle if r('R1')==0x85b else 0)
-    def card_lock(uc,a,size,user): ret(uc,card_ptr if r('R0')==card_handle else 0)
+    def card_lock(uc,a,size,user):
+        ret(uc,{card_handle:card_ptr,root_handle:root_ptr}.get(r('R0'),0))
     def stock_header(uc,a,size,user):
         stock_calls.append(r('R0'))
+        gui.append(('stock-header',[]))
         ret(uc,0)
     mu.hook_del(dlgitem_hook)
     mu.hook_del(lock_hook)
     card_hooks=[mu.hook_add(UC_HOOK_CODE,fn,begin=pc,end=pc) for pc,fn in (
         (0x493cc,card_item),(0x406f0,card_lock),(stock_paint,stock_header))]
-    gui.clear()
-    call(SYM['custom_card_paint_glue'],regs={UC_ARM_REG_R4:stock_paint|1,UC_ARM_REG_R5:card_handle})
-    check('Tactical floating card paints its exact inset bounds without the stock bevel',
+    def pixel_color(events,x,y):
+        color=pixel=None
+        for kind,args in events:
+            if kind=='color': color=args[0]
+            if kind=='fill' and args[0]<=x<=args[2] and args[1]<=y<=args[3]:
+                pixel=color
+        return pixel
+
+    def paint_header(handle=card_handle):
+        gui.clear()
+        call(SYM['custom_card_paint_glue'],regs={UC_ARM_REG_R4:stock_paint|1,UC_ARM_REG_R5:handle})
+
+    paint(SYM['dlg_hook'],root_handle,160,112)
+    backdrop=list(gui)
+    canvas=pixel_color(backdrop,0,0)
+    shade=pixel_color(backdrop,151,72)
+    soft_shade=pixel_color(backdrop,152,72)
+    insets=(4,2,1,1)
+    check('The shadow follows the same upper-left steps as the card',
+          len({canvas,shade,soft_shade})==3 and
+          all(pixel_color(backdrop,6+inset-1,6+row)==canvas and
+              pixel_color(backdrop,6+inset,6+row)==shade for row,inset in enumerate(insets)) and
+          pixel_color(backdrop,154,74)==canvas and pixel_color(backdrop,150,74)==soft_shade)
+
+    paint_header()
+    check('Tactical paints the upper-left corner with four pronounced steps',
           not stock_calls and ('fill',[0,0,147,67]) in gui and
-          any(kind=='color' and args[0]==0xfe0000ff for kind,args in gui))
-    call(SYM['custom_card_paint_glue'],regs={UC_ARM_REG_R4:stock_paint|1,UC_ARM_REG_R5:card_handle+1})
-    check('Tactical leaves other header widgets on the stock painter',stock_calls==[card_handle+1])
+          all(all(pixel_color(gui,x,row)==canvas for x in range(inset)) and
+              pixel_color(gui,inset,row)==0xfe0000ff for row,inset in enumerate(insets)) and
+          pixel_color(gui,0,4)==0xfe0000ff)
+    check('The other corners match the curve and restore the two shadow colors',
+          all(pixel_color(gui,147-x,row)==canvas and pixel_color(gui,x,67-row)==canvas
+              for row,inset in enumerate(insets) for x in range(inset)) and
+          pixel_color(gui,147,67)==soft_shade and
+          all(pixel_color(gui,147-x,67-row)==shade for row,inset in enumerate(insets)
+              for x in range(inset) if x or row))
+    paint_header(card_handle+1)
+    check('Other headers keep the stock painter',stock_calls==[card_handle+1] and gui==[('stock-header',[])])
+
+    display=rd(S+550,1)
+    mu.mem_write(S+550,bytes([display[0]|8]))
+    paint_header()
+    check('Stock cards use the stock painter across their full rectangle',
+          stock_calls[-1]==card_handle and gui==[('stock-header',[])])
+    mu.mem_write(S+550,display)
+    theme_settings(0x60,0x63)
+    paint_header()
+    draw_order=[event[0] for event in gui if event[0] in ('stock-header','fill')]
+    check('Dracula keeps its bevel and rounds the upper-left corner after the stock paint',
+          draw_order[0]=='stock-header' and
+          all(pixel_color(gui,inset-1,row) is not None and
+              pixel_color(gui,inset,row) is None for row,inset in enumerate(insets)))
     for hook in card_hooks: mu.hook_del(hook)
     mu.hook_add(UC_HOOK_CODE,h_gui('dlgitem'),begin=0x493cc,end=0x493cc)
     mu.hook_add(UC_HOOK_CODE,h_gui('lock'),begin=0x406f0,end=0x406f0)

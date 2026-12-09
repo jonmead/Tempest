@@ -148,6 +148,14 @@ function render({name, colors, display}) {
   const cardLeft = 5;
   const cardWidth = 148;
   const cardPadY = 1;
+  const cornerInsets = [4, 2, 1, 1];
+  const roundedCard = (x, y, height, color) => {
+    cornerInsets.forEach((inset, row) => {
+      rect(x+inset,y+row,cardWidth-2*inset,1,color);
+      rect(x+inset,y+height-1-row,cardWidth-2*inset,1,color);
+    });
+    rect(x,y+cornerInsets.length,cardWidth,height-2*cornerInsets.length,color);
+  };
   for (let i=0; i<n; i++) {
     const y = 16 + Math.floor(112*i/n) + (i===0 ? 5 : 0);
     const h = 16 + Math.floor(112*(i+1)/n) - 5 - y;
@@ -156,9 +164,9 @@ function render({name, colors, display}) {
     const fg = i===0?colors.selectedInk:colors.ink;
     const cardTop = y - cardPadY;
     const cardHeight = h + 2*cardPadY;
-    rect(cardLeft+2,cardTop+2,cardWidth,cardHeight,softEdge);
-    rect(cardLeft+1,cardTop+1,cardWidth,cardHeight,shadow);
-    rect(cardLeft,cardTop,cardWidth,cardHeight,bg);
+    roundedCard(cardLeft+2,cardTop+2,cardHeight,softEdge);
+    roundedCard(cardLeft+1,cardTop+1,cardHeight,shadow);
+    roundedCard(cardLeft,cardTop,cardHeight,bg);
     if (minimal) line(channel,79,y+h/2,n===3?12:17,fg,'center',700);
     else {
       line(channel,cardLeft+6,y+(n===3?10:16),n===3?11:15,fg,'left',700);
