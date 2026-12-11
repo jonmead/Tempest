@@ -10,15 +10,21 @@ usage: build_logo.py IN.bin OUT.bin [REV]      e.g. build_logo.py ..._D009_water
    0x2bade (erase the 5 picture sectors) and 0x2bb34 (zero + erase + write) -> bx lr,
    0x2baba (write a picture packet) -> return 1 (= success, so CPS finishes without an error).
 3) Image may now run to 0x7E000 (0x7E000-0x7FFFF is left alone)."""
-import sys, os, struct, hashlib, subprocess, tempfile
+import argparse, sys, os, struct, hashlib, subprocess, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from keystone import Ks, KS_ARCH_ARM, KS_MODE_THUMB
-src, out = sys.argv[1:3]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('src')
+parser.add_argument('out')
+parser.add_argument('revision', nargs='?')
+parser.add_argument('--scope-symbols', help='scope link map, for the optional theme-dependent splash')
+args = parser.parse_args()
+src, out = args.src, args.out
 d = bytearray(open(src, 'rb').read())
 B = 0x4000
 i = d.find(b'FW Ver:\0') + 8; assert i > 7 and d[i:i+8] == b'Tempest '   # set by build_vfo3.py (D055)
-REV = sys.argv[3] if len(sys.argv) > 3 else d[i+8:i+20].split(b'\0')[0].decode()
+REV = args.revision or d[i+8:i+20].split(b'\0')[0].decode()
 assert REV[:1] in ('D','v'), REV   # Dnnn test builds, vX.Y.Z releases
 d += b'\0' * (-len(d) % 4)
 ORG = B + len(d)
@@ -61,10 +67,17 @@ open(os.path.join(HERE, 'logo_data.h'), 'w').write(hdr)
 # ---- compile + link at ORG -------------------------------------------------------------------
 T = tempfile.mkdtemp()
 F = '--target=armv7em-none-eabi -mcpu=cortex-m4 -mthumb -mfloat-abi=soft -Oz -ffreestanding -fno-builtin -nostdlib -Wall -fno-common -fno-jump-tables'.split()
+if args.scope_symbols:
+    with open(args.scope_symbols) as symbols:
+        boot_selector = next((int(address, 16) for name, address in map(str.split, symbols)
+                              if name == 'lcars_boot_selected'), None)
+    if boot_selector is not None:
+        assert 0x73364 <= boot_selector < ORG
+        F.append(f'-DLCARS_BOOT_SELECTOR={boot_selector:#x}')
 subprocess.check_call(['clang', *F, '-c', os.path.join(HERE, 'logo.c'), '-o', T + '/logo.o'])
 open(T + '/l.ld', 'w').write('MEMORY { C (rx) : ORIGIN = %#x, LENGTH = 0x4000 }\nSECTIONS { .text : { *(.text.start) *(.text*) *(.rodata*) } > C\n'
                               '  .data : { *(.data*) *(.bss*) *(COMMON) } > C\n  /DISCARD/ : { *(.ARM.*) *(.comment) } }\n' % ORG)
-subprocess.check_call(['ld.lld', '-T', T + '/l.ld', T + '/logo.o', '-o', T + '/logo.elf'])
+subprocess.check_call(['ld.lld', '-e', 'logo_draw', '-T', T + '/l.ld', T + '/logo.o', '-o', T + '/logo.elf'])
 subprocess.check_call(['llvm-objcopy', '-O', 'binary', T + '/logo.elf', T + '/logo.bin'])
 nm = subprocess.check_output(['llvm-nm', T + '/logo.elf']).decode().split('\n')
 sym = {l.split()[2]: int(l.split()[0], 16) for l in nm if len(l.split()) == 3}

@@ -32,6 +32,28 @@ The built `.bin` contains Retevis firmware, so keep it to yourself; share the so
 To flash it, use the web flasher on the stock file (it builds the same image), or any YMODEM tool
 with the radio in update mode (hold PTT + SK1 at power on).
 
+## DMR receive-audio bench build
+
+`TEMPEST_DMR_CAPTURE=1 ./build.sh /path/to/HA1UV_V1.01.14.002_20260422.bin out --test`
+produces `HA1UV_Tempest_DMR_Capture.bin`. Use a single VFO with Band Scope off and
+tune to an active, unencrypted conventional DMR channel in narrow FM with RX PL/DPL
+off. Turn on Monitor (long press SK2 with the default single-VFO mapping). This
+bypasses the BK4819 receive audio filters while Monitor is active.
+
+Record the accessory speaker output through a radio-compatible audio interface
+as a 48 kHz mono WAV. Keep the input below clipping. The programming cable
+carries serial data. To check the recording for DMR frames on a computer with
+FFmpeg and DSDcc installed, run:
+
+```sh
+ffmpeg -v error -i ha1uv.wav -ac 1 -ar 48000 -f s16le - |
+  dsdccx -fr -T3 -i - -o /dev/null -n -M dmr-status.log
+```
+
+Repeated sync and valid DMR frame data are the success criteria. The bench build
+outputs analog discriminator audio for the external decoder. Sound quality and
+frame recovery through the accessory jack require a physical radio test.
+
 ## How it fits together
 
 | Stage | Files | What it does |
@@ -86,7 +108,9 @@ set `TEMPEST_CUSTOM_FONT=tahoma:/path/to/Tahoma.ttf` or
 `TEMPEST_CUSTOM_FONT=verdana:/path/to/verdana.ttf`. Tempest builds each face at
 its display size and supplies the original renderer with its own spacing and
 equal-width digits. The 8- and 10-pixel labels and soft keys use Stock faces.
-**Font** cycles Stock, Radio digits, and the supplied typeface. The normal
+Tahoma builds use the supplied face throughout and omit the font picker. Other
+experimental typeface builds can switch faces under **Font** and use the
+compact LCARS layout to reserve flash space for their fonts. The normal
 release build still verifies the upstream P003U hash.
 
 To try Micro Grotesk, install `fonttools` in the build environment and set
@@ -96,11 +120,26 @@ build uses weight 500 by default. Set `TEMPEST_MICRO_GROTESK_WEIGHT=600` or
 uses stock bitmaps. [Micro Grotesk source and license](https://github.com/eliheuer/micro-grotesk)
 
 Under **Radio Setting → Theme**, highlight **Stock**, **Dark**, **Tactical**,
-or **User** and press **Select** to activate it. On the active row, the key
-changes to **Customize**. Stock, Dark, and Tactical save their own colors and
+**LCARS**, or **User** and press **Select** to activate it. On the active row, the key
+changes to **Customize**. Stock, Dark, Tactical, and LCARS save their own colors and
 switches, and show **(Customized)** if they differ from their defaults.
 
 Choose **Customize** on **User** for the preset picker and the shared User palette.
+**LCARS** uses the saturated preview palette and a continuous, square-topped
+rail. With Band Scope off, the one-, two-, and three-VFO layouts use the preview
+positions. The entire active rail flashes white in RX and red in TX. The
+selected VFO has a separate badge on the frequency row. The VFOs use A, B,
+and C throughout LCARS. The single-VFO standby screen shows the zone number,
+memory channel, and Hi/Med/Lo power in pills. Menus use the same sweeping title
+bar and display the current page name. The full-screen RX view follows the
+receiving VFO and shows tone information. A single VFO can also use the
+full-screen TX view. **Customize** saves settings to the LCARS profile.
+Set `TEMPEST_LCARS_KEYPRESS=/path/to/keyok3.mp3` and install `ffmpeg` to use
+[TrekCore Keypress 3](https://www.trekcore.com/audio/computer/keyok3.mp3) as the
+LCARS keypad sound. This uses the existing **Key Beep** switch and plays the
+recording through the local speaker after a short settling interval.
+The power-on picture shows the Federation seal while LCARS is active, including
+when **User** is based on LCARS. The other palettes use the Tempest splash.
 **Reset to Defaults** at the end of each Customize page restores the active
 theme's colors and toggles after confirmation.
 
@@ -108,7 +147,8 @@ theme's colors and toggles after confirmation.
   selected and receiving cards, and the top status bar. Its first row cycles
   presets. Editing a swatch switches to **User** and saves your overrides.
   You can switch to a named preset and return to **User** to restore them.
-  The first swatch restores the base preset for that color role.
+  The first swatch restores the base preset for that color role. The bottom
+  row ranges from deep aubergine to pale lilac.
 - **Reset theme to...** is inside **Palette**, directly below the preset
   selector. Press **Menu** to replace the User colors with the selected
   palette and activate **User**. Press **Exit** to return to the palette
@@ -121,8 +161,19 @@ theme's colors and toggles after confirmation.
 - **RX/TX screen** is off by default. Turn it on to show the active channel in
   the large 24-pixel face, with two lines for longer names. The status bar
   stays visible. The bottom of the screen shows the receive frequency or
-  transmit power and the configured PL or DPL for that direction. The tone
-  display follows Talk Around and Frequency Reversal.
+  transmit power. LCARS shows the programmed receive PL or DPL in a pill
+  while a channel is receiving. Live tone detection runs only when the
+  effective receive tone is unset and channel scan is off. Programmed
+  receive tones still control squelch. On transmit, the view shows the
+  configured transmit tone, accounting for Talk Around and Frequency Reversal.
+- **MDC Mute** is off by default. It mutes the speaker on MDC1200 sync and
+  displays a checksum-valid PTT ID for four seconds on the standard VFO
+  view or the RX screen. Audio resumes when the burst ends or times out.
+  Band Scope pauses its sweeps while MDC is on so the receiver can stay
+  on channel long enough to detect sync.
+- **Logging Info** is below **User** on the Theme page. It shows the MDC modem
+  state, burst, frame and valid ID counts, and the eight most recent events
+  since power-on. Use Up and Down to scroll the event list.
 - **Main soft keys** hides Menu and Exit on the User main screen by default.
   The physical keys and the menu screens keep their normal behavior.
 - **VFO cards** defaults to Floating. It uses the Menu background swatch as
@@ -130,7 +181,8 @@ theme's colors and toggles after confirmation.
   selected and receiving VFO colors. Choose Stock for edge-to-edge cards.
 - **Scan LED: Dim blink** blinks at about one-quarter the Stock rate and
   drives the LED at one-quarter duty during each flash. **Scan LED color**
-  offers red, green, and mixtures supported by the two channels.
+  applies to both Stock and Dim blink, with red, green, and mixtures supported
+  by the two channels.
   **Scan speed: Fast** is a separate option for idle channels without RX tones.
   Stock scan speed is the default.
 

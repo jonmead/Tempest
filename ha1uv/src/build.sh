@@ -28,9 +28,15 @@ check() {
 
 CUSTOM=0
 NAME=HA1UV_V1.01.14.002_P003U.bin
-if [ "${TEMPEST_CUSTOM_THEME:-}" = 1 ] || [ -n "${TEMPEST_CUSTOM_FONT:-}" ]; then
+if [ "${TEMPEST_CUSTOM_THEME:-}" = 1 ] || [ -n "${TEMPEST_CUSTOM_FONT:-}" ] || [ -n "${TEMPEST_LCARS_KEYPRESS:-}" ]; then
+  export TEMPEST_CUSTOM_THEME=1
   CUSTOM=1
   NAME=HA1UV_V1.01.14.002_P003U-Custom.bin
+fi
+if [ "${TEMPEST_DMR_CAPTURE:-}" = 1 ]; then
+  export TEMPEST_CUSTOM_THEME=1
+  CUSTOM=1
+  NAME=HA1UV_Tempest_DMR_Capture.bin
 fi
 NAME=${TEMPEST_ARTIFACT_NAME:-$NAME}
 case "$NAME" in
@@ -61,8 +67,9 @@ python3 "$T/vfo3/scope/build_scope.py" "$BUILD/mon_tafr.bin" "$BUILD/scope.bin" 
 echo "== 4/6 3-VFO screens, 4-decimal display, version Tempest v1.1.0"
 python3 "$T/vfo3/build_vfo3.py" "$BUILD/scope.bin" "$BUILD/vfo3.bin" >/dev/null
 
-echo "== 5/6 Tempest boot logo (shows v1.1.0)"
-HA1UV_IMG="$STOCK" python3 "$T/vfo3/logo/build_logo.py" "$BUILD/vfo3.bin" "$BUILD/logo.bin" >/dev/null 2>&1
+echo "== 5/6 Tempest boot logo"
+HA1UV_IMG="$STOCK" python3 "$T/vfo3/logo/build_logo.py" "$BUILD/vfo3.bin" "$BUILD/logo.bin" \
+  --scope-symbols "$T/vfo3/scope/scope_cave.sym" >/dev/null
 
 echo "== 6/6 HA1UV: 3-VFO view on a UV radio"
 if [ -n "${TEMPEST_CUSTOM_FONT:-}" ]; then
@@ -78,6 +85,9 @@ else
     check "$P003U" $P003U_SHA
   fi
 fi
+if [ -n "${TEMPEST_LCARS_KEYPRESS:-}" ]; then
+  python3 "$T/pack_lcars_keypress.py" "$P003U" "$TEMPEST_LCARS_KEYPRESS"
+fi
 if [ $TEST = 1 ]; then
   echo "== tests"
   run() { if python3 "$@" > "$BUILD/test.log" 2>&1; then echo "  ok  $(basename "$1")"; else cat "$BUILD/test.log"; echo "FAIL: $1" >&2; exit 1; fi; }
@@ -88,7 +98,9 @@ if [ $TEST = 1 ]; then
   run "$T/vfo3/scope/verify_bw.py" "$P003U"
   run "$T/vfo3/verify_hash.py" "$P003U"
   run "$T/vfo3/scope/verify_v3list.py" "$P003U"
-  HA1UV_IMG="$STOCK" run "$T/vfo3/logo/verify_logo.py" "$BUILD/vfo3.bin" "$BUILD/logo.bin"
+  set --
+  if [ "$CUSTOM" = 1 ]; then set -- --lcars; fi
+  HA1UV_IMG="$STOCK" run "$T/vfo3/logo/verify_logo.py" "$BUILD/vfo3.bin" "$BUILD/logo.bin" "$@"
 fi
 if [ -n "${TEMPEST_ARTIFACT_NAME:-}" ]; then
   printf '%s  %s\n' "$(sha "$P003U")" "$NAME" > "$P003U.sha256"

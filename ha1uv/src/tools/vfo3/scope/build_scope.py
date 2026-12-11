@@ -82,6 +82,21 @@ if 'custom_font_glue' in SYM:
 if 'custom_typeface_glue' in SYM:
     put(0x42be0, asm('push {r4, r5, r6, lr}; mov r4, r0', 0x42be0),
         asm(f'b.w #{SYM["custom_typeface_glue"]}', 0x42be0))
+if 'mdc_poll_glue' in SYM:
+    # Wrap the RX status/interrupt reads and preserve stock AF writes during packet mute.
+    put(0x96bc, bytes.fromhex('2de9f041'), asm(f'b.w #{SYM["mdc_bk_write_glue"]}', 0x96bc))
+    for addr, hook in ((0xa976, 'mdc_poll_glue'), (0xa9fe, 'mdc_irq_glue')):
+        put(addr, asm('bl #0x9716', addr), asm(f'bl #{SYM[hook]}', addr))
+    # The read hook acknowledges the interrupt exactly once.
+    put(0xaa08, asm('bl #0x96bc', 0xaa08), asm('nop.w', 0xaa08))
+if 'lcars_main_menu' in SYM:
+    put(0x1571c, struct.pack('<I', 0x1530d), struct.pack('<I', SYM['lcars_main_menu']|1))
+if 'lcars_keypress' in SYM:
+    # Case 14 is the stock keypad sound and has already passed the Key Beep
+    # setting check. The other calls to the note scheduler remain stock.
+    put(0x350b0, asm('bl #0xf91c', 0x350b0), asm(f'bl #{SYM["lcars_keypress"]}', 0x350b0))
+    put(0xcb2e, asm('bl #0xc78a', 0xcb2e), asm(f'bl #{SYM["lcars_pwm_start"]}', 0xcb2e))
+    put(0xc75a, bytes.fromhex('6088964a'), asm(f'b.w #{SYM["lcars_pwm_glue"]}', 0xc75a))
 if 'custom_systick_glue' in SYM:
     for addr in (0x34aa6, 0x34ac4, 0x34af0, 0x34afe):
         put(addr, asm('bl #0x34a7c', addr), asm(f'bl #{SYM["custom_scan_pa9"]}', addr))
@@ -90,6 +105,7 @@ if 'custom_systick_glue' in SYM:
         asm(f'bl #{SYM["custom_scan_interval_glue"]}; nop', 0x3966e))
     put(0x1c1d0, struct.pack('<I', 0x1beab), struct.pack('<I', SYM['custom_status_cb']|1))
     put(0x45208, asm('bl #0x52a24', 0x45208), asm(f'bl #{SYM["custom_status_button"]}', 0x45208))
+    put(0x46a20, asm('bl #0x52b38', 0x46a20), asm(f'bl #{SYM["custom_listview_paint"]}', 0x46a20))
     put(0x44be6, asm('mov r0, r5; blx r4', 0x44be6), asm(f'bl #{SYM["custom_card_paint_glue"]}', 0x44be6))
     put(0x485ce, asm('b.w #0x53e08', 0x485ce), asm(f'b.w #{SYM["custom_status_text"]}', 0x485ce))
     put(0x53e78, asm('bl #0x4138c', 0x53e78), asm(f'bl #{SYM["custom_vfo_name_draw"]}', 0x53e78))
@@ -166,7 +182,9 @@ for i in range(len(d)-20):
         d[i:i+20]=b'V%d.%d.%d.%03dQRP13\0'; n+=1
 assert n>=1,'version string not found'
 d+=cave; d+=b'\0'*(-len(d)%4)
-assert BASE+len(d)<=0x7C000,f'add-on ends at {BASE+len(d):#x}: D010 may pass 0x76000 only because the logo step (tools/vfo3/logo) owns 0x74000-0x7DFFF; keep room for the logo'
+fixed_face = 'custom_typeface_face' in SYM and 'custom_font_glue' not in SYM
+limit = 0x7CB34 if fixed_face else 0x7C000
+assert BASE+len(d)<=limit, f'add-on ends at {BASE+len(d):#x}; keep room for the boot logo and font banks'
 open(a.dst,'wb').write(d)
 print(f'fmt_strings={n} cave={len(cave)} size={len(d)}')
 print(hashlib.sha256(d).hexdigest())

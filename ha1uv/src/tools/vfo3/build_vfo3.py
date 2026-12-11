@@ -12,6 +12,7 @@ make_cave_clang.sh, whose scope.c gives the 3-VFO view a full S-meter at y69 and
    routines 0x1852c / 0x186d8 (both already fall through to their 3-panel ID tables for layout 3).
 3) Refresh message 0x408 in the main dialog callback (0x1482e) also only passed layouts 1/2 on: let 3 through.
 Version: V1.1.14.002D023 (revision REV below)."""
+import os
 import sys, hashlib
 from keystone import Ks, KS_ARCH_ARM, KS_MODE_THUMB
 src, out = sys.argv[1:3]
@@ -163,7 +164,8 @@ DATE = '2026-12-01'
 i = d.find(b' %d-%d-%d\0\0\0'); assert i == 0x15ebc - B and len(DATE) == 10
 d[i:i+12] = b' ' + DATE.encode() + b'\0'
 END = B + len(d)
-assert END <= 0x7C000, f'image ends at {END:#x}: D010+ must be finished by tools/vfo3/logo/build_logo.py (owns 0x74000-0x7DFFF, blocks CPS picture writes)'
+LIMIT = 0x7CB90 if os.environ.get('TEMPEST_CUSTOM_FONT', '').startswith('tahoma:') else 0x7C000
+assert END <= LIMIT, f'image ends at {END:#x}: D010+ must be finished by tools/vfo3/logo/build_logo.py (owns 0x74000-0x7DFFF, blocks CPS picture writes)'
 open(out,'wb').write(d)
 # check the cave decodes to the intended branch targets
 import capstone

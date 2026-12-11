@@ -7,7 +7,7 @@
   .align 2
 #ifdef TEMPEST_CUSTOM_THEME
   .section .text.custom_theme,"ax"
-#ifdef TEMPEST_FONT_BANK
+#if defined(TEMPEST_FONT_BANK) && !defined(TEMPEST_TAHOMA)
   .global custom_font_glue
   .thumb_func
 custom_font_glue:
@@ -19,6 +19,7 @@ custom_font_glue:
   ldr ip, =0x45745
   bx ip
   .ltorg
+#endif
 
 #ifdef TEMPEST_TYPEFACE
   .global custom_typeface_glue
@@ -32,7 +33,6 @@ custom_typeface_glue:
   ldr ip, =0x42be5
   bx ip
   .ltorg
-#endif
 #endif
   .global custom_card_paint_glue
   .thumb_func
@@ -59,6 +59,47 @@ custom_scan_interval_glue:
   pop.w {r1, lr}
   udiv r0, r1, r2
   bx lr
+
+  .global mdc_poll_glue
+  .thumb_func
+mdc_poll_glue:
+  mov r0, r4           @ radio context from the stock receive routine
+  b.w mdc_poll
+
+  .global mdc_irq_glue
+  .thumb_func
+mdc_irq_glue:
+  push {r4, lr}
+  bl mdc_flags
+  pop.w {r4, lr}
+  cmp.w r0, #0x10000  @ marked: MDC acknowledged and read the vector
+  blo 1f
+  uxth r0, r0
+  tst.w r0, #0x0800   @ stock can retry 500 times looking for DTMF
+  it eq
+  moveq r5, #1        @ MDC IRQ alone must not start that retry loop
+1:
+  bx lr
+
+  .global mdc_bk_write_glue
+  .thumb_func
+mdc_bk_write_glue:
+  cmp r0, #0x47
+  beq 2f
+  cmp r0, #0x3f
+  beq 2f
+  cmp r0, #0x70
+  bne 1f
+2:
+  push {r0, lr}
+  bl mdc_write_filter
+  mov r1, r0
+  pop.w {r0, lr}
+1:
+  push.w {r4, r5, r6, r7, r8, lr}  @ replay the stock bk_write entry
+  ldr ip, =0x96c1
+  bx ip
+  .ltorg
 
   .global custom_systick_glue
   .thumb_func
@@ -427,3 +468,24 @@ dlgc_glue:
   ldr ip, =0x40c85
   bx ip
   .ltorg
+
+
+#ifdef TEMPEST_LCARS_KEYPRESS
+@ Stock PWM callback after it determines that a sample update is due.
+@ A zero stored waveform length selects PCM. Other notes use the stock table.
+.global lcars_pwm_glue
+.thumb_func
+lcars_pwm_glue:
+  ldrh r0, [r4, #8]
+  cbz r0, 1f
+  ldrh r0, [r4, #2]
+  ldr r2, =0x1fffb650
+  ldr r3, =0xc75f
+  bx r3
+1:
+  mov r0, r4
+  bl lcars_pwm_sample
+  ldr r0, =0xc77d
+  bx r0
+.ltorg
+#endif

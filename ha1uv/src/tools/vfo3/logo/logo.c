@@ -33,7 +33,64 @@ __attribute__((noinline)) static u32 mix(u32 a, u32 b, int num, int den) {
 }
 __attribute__((noinline)) static void rect(u32 c, int x0, int y0, int x1, int y1) { GUI_SetColor(0xFF000000u | c); GUI_FillRect(x0, y0, x1, y1); }
 
+#ifdef LCARS_BOOT_SELECTOR
+#define BOOT_INK 0xEFF2FFu
+#define BOOT_BLUE 0x211B66u
+
+/* Symmetric pixel spans keep the circle and wreath sharp on the RGB565 panel. */
+static void seal_disc(u32 color, int radius) {
+  int x = 0;
+  for (int dy = radius; dy >= 0; dy--) {
+    while ((x + 1) * (x + 1) + dy * dy <= radius * radius) x++;
+    rect(color, 80 - x, 51 - dy, 80 + x, 51 - dy);
+    if (dy) rect(color, 80 - x, 51 + dy, 80 + x, 51 + dy);
+  }
+}
+static void seal_splash(void) {
+  static const u8 stars[][2] = {
+    {73,34},{87,43},{71,56},                       /* three principal stars */
+    {63,31},{83,27},{91,34},{70,42},{98,43},{62,46},{79,48},{99,54},
+    {61,59},{84,58},{94,63},{75,66},{81,71},{66,68},{88,75},{58,52}
+  };
+  /* Left olive stem by scanline. Mirror the tapered leaf shapes onto the right. */
+  static const u8 stem[] = {
+    39,39,39,39,39,39,39,39,39,39,40,40,40,41,41,41,
+    42,42,43,43,44,44,45,46,46,47,48,48,49,50,51,52,
+    53,54,55,56,57,58,59,60,62,64,66,68,70,72,75,78
+  };
+  rect(0, 0, 0, 159, 127);
+  rect(0xFFC086u, 3, 5, 41, 7);
+  rect(0xC0A0F0u, 45, 5, 119, 7);
+  rect(0x9BB0F0u, 123, 5, 156, 7);
+  seal_disc(BOOT_INK, 34);
+  seal_disc(BOOT_BLUE, 32);
+  GUI_SetColor(0xFF000000u | BOOT_INK);
+  for (unsigned i = 0; i < sizeof(stars) / sizeof(*stars); i++) {
+    int x = stars[i][0], y = stars[i][1], r = i < 3 ? 3 : 0;
+    GUI_FillRect(x - r, y, x + r, y);
+    if (r) GUI_FillRect(x, y - r, x, y + r);
+  }
+  for (unsigned i = 0; i < sizeof(stem); i++) {
+    int y = 46 + i, phase = i & 7;
+    int leaf = phase < 4 ? 2 * phase : 7 - phase;
+    int a = stem[i] - leaf, b = stem[i] + 1;
+    GUI_FillRect(a, y, b, y);
+    GUI_FillRect(160 - b, y, 160 - a, y);
+  }
+}
+#endif
+
 __attribute__((section(".text.start"))) void logo_draw(void) {
+#ifdef LCARS_BOOT_SELECTOR
+  if (FN(LCARS_BOOT_SELECTOR,int(*)(void))()) {
+    seal_splash();
+    const void *of = GUI_SetFont(FONT8); int om = GUI_SetTextMode(2);
+    GUI_DispStrHCenter("UNITED FEDERATION OF PLANETS", 80, 100);
+    GUI_SetTextMode(om); GUI_SetFont(of);
+    LCD_Flush();
+    return;
+  }
+#endif
   rect(0, 0, 64, 159, 127);                                         /* black lower half */
   for (int y = 0; y < 64; y++) rect(mix(0, NAVY, y, 63), 0, y, 159, y);   /* black -> navy */
   for (int i = 0; i < NBAR; i++) {                                  /* spectrum bars */
@@ -50,8 +107,10 @@ __attribute__((section(".text.start"))) void logo_draw(void) {
   }
   for (int i = 0; i < NRECT; i++)                                   /* TEMPEST wordmark */
     rect(WHITE, WR[i][0], WR[i][1], WR[i][2], WR[i][3]);
+#ifndef LCARS_BOOT_SELECTOR
   const void *of = GUI_SetFont(FONT8); int om = GUI_SetTextMode(2);
   GUI_SetColor(0xFF000000u | GREY); GUI_DispStrHCenter(VER, 80, VER_Y);
   GUI_SetTextMode(om); GUI_SetFont(of);
+#endif
   LCD_Flush();
 }

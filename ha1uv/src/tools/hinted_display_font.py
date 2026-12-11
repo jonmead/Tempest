@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build proportional one-bit faces for the radio's existing font renderer."""
+from heapq import heappop, heappush
 from struct import pack, pack_into, unpack_from
 
 from PIL import Image, ImageFont
@@ -75,6 +76,39 @@ def rasterize_face(font, codepoints, height, baseline, stock_digit_advance):
     return result
 
 
+def pack_pixels(glyphs):
+    """Join overlapping byte runs while keeping each full glyph addressable."""
+    unique = sorted(set(glyphs), key=lambda pixels: (-len(pixels), pixels))
+    runs = {i: pixels for i, pixels in enumerate(unique)
+            if not any(pixels in earlier for earlier in unique[:i])}
+    candidates = []
+
+    def consider(left, right):
+        suffix, prefix = runs[left], runs[right]
+        shared = min(len(suffix), len(prefix)) - 1
+        while shared and not prefix.startswith(suffix[-shared:]):
+            shared -= 1
+        if shared:
+            heappush(candidates, (-shared, left, right))
+
+    for left in runs:
+        for right in runs:
+            if left != right:
+                consider(left, right)
+    new = len(unique)
+    while candidates and len(runs) > 1:
+        negative, left, right = heappop(candidates)
+        if left not in runs or right not in runs:
+            continue
+        runs[new] = runs.pop(left) + runs.pop(right)[-negative:]
+        for other in runs:
+            if other != new:
+                consider(other, new)
+                consider(new, other)
+        new += 1
+    return b''.join(runs.values())
+
+
 def build_typeface_bank(stock, path, address, *, weight=None):
     from fontTools.ttLib import TTFont
 
@@ -85,7 +119,7 @@ def build_typeface_bank(stock, path, address, *, weight=None):
         raise ValueError('The display typeface must cover English letters, digits, and space')
 
     bank = bytearray(pack('<4sI', TYPEFACE_MAGIC, len(FACES)) + bytes(8 * len(FACES)))
-    changed = 0
+    glyphs = []
     for index, original in enumerate(FACES):
         offset = original - FLASH_BASE
         descriptor = stock[offset:offset + 32]
@@ -114,10 +148,15 @@ def build_typeface_bank(stock, path, address, *, weight=None):
         table = len(bank)
         bank.extend(entries)
         for code, (advance, pixels) in bitmaps.items():
-            stride = (advance + 7) // 8
-            pack_into('<4BI', bank, table + 8 * (code - FIRST_CHAR),
-                      advance, advance, stride, 0, address + len(bank))
-            bank.extend(pixels)
-            changed += 1
-        bank.extend(bytes(-len(bank) % 4))
-    return bank, changed
+            glyphs.append((table + 8 * (code - FIRST_CHAR), advance, pixels))
+
+    # A face still points to complete one-bit glyphs. Share identical
+    # pixel runs and the blank rows at adjacent glyph boundaries in flash.
+    atlas = pack_pixels(pixels for _, _, pixels in glyphs)
+    for entry, advance, pixels in glyphs:
+        stride = (advance + 7) // 8
+        offset = atlas.index(pixels)
+        pack_into('<4BI', bank, entry, advance, advance, stride, 0, address + len(bank) + offset)
+    bank.extend(atlas)
+    bank.extend(bytes(-len(bank) % 4))
+    return bank, len(glyphs)

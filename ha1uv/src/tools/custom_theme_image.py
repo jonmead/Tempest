@@ -12,9 +12,10 @@ from native_radio_digits import native_digits
 from hinted_display_font import build_typeface_bank
 
 
-BANK_ADDRESS = 0x7BE00
+BANK_ADDRESS = 0x7C100
 MAX_FONT_RANGES = 48
-TYPEFACE_BANK_ADDRESS = 0x7C400
+TYPEFACE_BANK_ADDRESS = 0x7C700
+FIXED_TYPEFACE_BANK_ADDRESS = 0x7CFA4
 BANK_MAGIC = 0x31544643
 FLASH_END = 0x80000
 
@@ -64,15 +65,18 @@ def append_bank(stock, firmware, font_path, *, micro_weight=500):
     if firmware[0x3c:0x40]==stock[0x3c:0x40]:
         raise ValueError('Custom theme hooks are missing from the firmware')
     kind, separator, path = font_path.partition(':')
-    has_typeface = separator and kind in ('tahoma', 'verdana', 'micro-grotesk')
+    has_typeface = separator and kind in ('tahoma', 'verdana', 'micro-grotesk', 'antonio')
     if font_path == 'native-digits' or has_typeface:
-        updated,changed,spans=native_digits(stock)
-        firmware=pack_bank(firmware,BANK_ADDRESS,updated,spans)
+        changed = 0
+        if kind != 'tahoma':
+            updated,changed,spans=native_digits(stock)
+            firmware=pack_bank(firmware,BANK_ADDRESS,updated,spans)
         if has_typeface:
-            weight = micro_weight if kind == 'micro-grotesk' else None
-            bank,n=build_typeface_bank(stock,path,TYPEFACE_BANK_ADDRESS,weight=weight)
-            offset=TYPEFACE_BANK_ADDRESS-FLASH_BASE
-            if len(firmware)>offset or TYPEFACE_BANK_ADDRESS+len(bank)>FLASH_END:
+            weight = {'micro-grotesk': micro_weight, 'antonio': 650}.get(kind)
+            address = FIXED_TYPEFACE_BANK_ADDRESS if kind == 'tahoma' else TYPEFACE_BANK_ADDRESS
+            bank,n=build_typeface_bank(stock,path,address,weight=weight)
+            offset=address-FLASH_BASE
+            if len(firmware)>offset or address+len(bank)>FLASH_END:
                 raise ValueError('The display typeface bank does not fit in flash')
             firmware=firmware.ljust(offset,b'\xff')+bank
             changed+=n
@@ -96,7 +100,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('stock', type=Path)
     parser.add_argument('firmware', type=Path)
-    parser.add_argument('font', help='native-digits, tahoma:PATH, verdana:PATH, micro-grotesk:PATH, or a local font path')
+    parser.add_argument('font', help='native-digits, tahoma:PATH, verdana:PATH, micro-grotesk:PATH, antonio:PATH, or a local font path')
     parser.add_argument('output', type=Path)
     parser.add_argument('--micro-weight', type=int, default=os.environ.get('TEMPEST_MICRO_GROTESK_WEIGHT', 500),
                         help='Micro Grotesk weight, from 100 to 900 (default: 500)')

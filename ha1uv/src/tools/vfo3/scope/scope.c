@@ -68,26 +68,34 @@ extern const cfg_t CFG;
 
 #define RXDRV   ((volatile u8*)0x1fff9260)   /* [0]b0 squelch open, [0xa] debounce, [0x10] REG30 shadow */
 #define MAINDLG ((volatile u8*)0x1fff9518)   /* [0] layout 1/2/3, [8] -> ctx (+4 -> radio) */
+#define RTOS_TICKS (*(volatile u32*)0x1fff94a0)   /* FreeRTOS xTickCount */
 #define SYSCLK  (*(volatile u32*)0x1fff925c)
 #define SYST_LOAD (*(volatile u32*)0xE000E014)
 #define SYST_VAL  (*(volatile u32*)0xE000E018)
 
 #define NMAX 49
 #ifdef TEMPEST_CUSTOM_THEME
+#define MDC_REG_COUNT 9
+#define MDC_FRAME_WORDS 7
 enum { COLOR_BG, COLOR_TEXT, COLOR_DIM, COLOR_SELECTED_BG, COLOR_RX_BG, COLOR_RX_FG, COLOR_MENU_BG,
        COLOR_VFO_A_BG, COLOR_VFO_A_FG, COLOR_VFO_B_BG, COLOR_VFO_B_FG, COLOR_VFO_C_BG, COLOR_VFO_C_FG,
        COLOR_STATUS_BG, COLOR_STATUS_FG, COLOR_ROLES };
 #define COLOR_VFO_OVERRIDES ((0x3fu<<COLOR_VFO_A_BG)|(1u<<COLOR_SELECTED_BG))
-enum { PAGE_CUSTOM=5, PAGE_PALETTE, PAGE_SWATCHES, PAGE_LED_SWATCHES, PAGE_PALETTE_RESET, PAGE_DEFAULTS_RESET };
+enum { PAGE_CUSTOM=5, PAGE_PALETTE, PAGE_SWATCHES, PAGE_LED_SWATCHES, PAGE_PALETTE_RESET, PAGE_DEFAULTS_RESET, PAGE_LOGGING };
+enum { LOG_MDC_ID, LOG_MDC_CRC, LOG_MDC_OTHER, LOG_MDC_TIMEOUT };
+enum { LOG_CAPACITY=8, LOG_VISIBLE=4, LOG_HEIGHT=90 };
+typedef struct { u32 tick; u16 value; u8 kind; } radio_event_t;
 enum { PALETTE_PRESET_ROW, PALETTE_RESET_ROW, PALETTE_FIRST_COLOR };
-#ifdef TEMPEST_FONT_BANK
+#if defined(TEMPEST_FONT_BANK) && !defined(TEMPEST_TAHOMA)
+#define TEMPEST_FONT_PICKER
 #define USER_TAKEOVER_ROW 7
 #else
 #define USER_TAKEOVER_ROW 6
 #endif
 #define USER_SOFTKEY_ROW (USER_TAKEOVER_ROW+1)
 #define USER_CARDS_ROW (USER_TAKEOVER_ROW+2)
-#define PROFILE_RESET_ROW (USER_CARDS_ROW+1)
+#define USER_MDC_ROW (USER_CARDS_ROW+1)
+#define PROFILE_RESET_ROW (USER_MDC_ROW+1)
 #define RESET_THEME_TITLE "Reset theme to..."
 #define PROFILE_RESET_TITLE "Reset to Defaults"
 #define SCAN_LED_COLOR_TITLE "Scan LED color"
@@ -124,11 +132,10 @@ typedef struct {
   u32 pg_ov;                          /* D012: Band Scope / Side Key PTT list overlay window (repainted on selection change) */
   /* D021: live CTCSS/DCS decode while receiving */
   u8 tn_kind, tn_scan, tn_rxt, tn_hold;  /* 0 none, 1 CTCSS, 2 DCS N, 3 DCS I; REG_51 in scan mode by us; odd ticks receiving; odd ticks to keep the label after RX */
-  u16 tn_val, tn_rxval, tn_save, tn_r51; /* 0.1 Hz or DCS code (octal digits as a 9-bit value); D039: channel RX tone value (was raw REG_68/69); REG_51 to restore; REG_51 read */
+  u16 tn_val, dmr_rx_filters, tn_save, tone_reserved1; /* detected tone in 0.1 Hz or DCS octal value; saved REG_51 */
   u32 hw_tag;                          /* tone tag window over the receiving panel's top row (0 none) */
   u8 tn_slot, tag_slot, tag_sig, tag_pad; /* panel slot that last received; slot the tag sits on; what it shows */
-  u8 cap_req, tn_warn, tn_chk, tn_rxtone; /* cap_req: unused in this build;
-                                          D038: 0 undecided / 1 right tone / 2 not the channel's RX tone; ticks with nothing decoded; channel RX tone type */
+  u8 tone_reserved2[4];                /* formerly capture / tone comparison state */
   /* D024: PTT Delay */
   u8 pd_idx, pd_key, zfix, sk_hide;  /* D044: sk_hide = soft-key bar hidden (Radio Setting 17) */    /* D025: zfix = shared buffers saved, restore them when the PTT handler exits; delay setting (0 Off, 1..7 = PD_MS); raw key id whose PTT down is held back (0 none) */
   u32 pd_t0;                           /* RTOS tick count when that down arrived */
@@ -160,12 +167,24 @@ typedef struct {
   u8 custom_display, vfo_name_paint;
   u32 hw_activity;
   u8 profile_mask, user_reset_pending;
+  u8 mdc_armed, mdc_receiving, mdc_negative, mdc_valid, mdc_sync_seen;
+  u16 mdc_af, mdc_id;
+  u16 mdc_saved[MDC_REG_COUNT], mdc_irq_mask;
+  u32 mdc_start, mdc_seen;
+  u16 mdc_fifo[MDC_FRAME_WORDS];
+  u8 mdc_words, mdc_setup, mdc_syncs, mdc_frames, mdc_ids;
+  u8 log_next, log_count;
+  radio_event_t events[LOG_CAPACITY];
+  u32 mdc_probe;
+  u8 lcars_selected;
+  s16 lcars_menu_row;
+  u32 lcars_main_list;
 #endif
 } st_t;
 #define S ((st_t*)0x2001B000)
 /* Distinguish the larger Custom state even if the bootloader left the old RAM intact. */
 #ifdef TEMPEST_CUSTOM_THEME
-#define SMAGIC 0x5043000eu
+#define SMAGIC 0x50430012u
 #else
 #define SMAGIC 0x50430003u
 #endif
@@ -212,6 +231,17 @@ static u32 rd32(const u8*p){ return p[0]|(p[1]<<8)|(p[2]<<16)|((u32)p[3]<<24); }
    from EEPROM 0x9C (0x60 bytes) at boot; the stock page writer 0xf218(addr,_,buf,len) stores it back. */
 #define EE_WRITE FN(0xf218,u32(*)(u32,u32,const u8*,u32))
 #define SET_SCOPE 0x49
+/* The receive record belongs to the frequency the stock scheduler is
+   listening to, which can differ from the selected VFO during watch. */
+static const u8 *channel_tone(const u8 *record,int tx){
+  int tx_field=tx? !(record[0x1e]&0x18) : (record[0x1e]&8)!=0;
+  return record+(tx_field? 0x1b : 0x18);
+}
+static int can_read_tone(void){
+  const u8 *r=radio_ptr();
+  const u8 *record=r? *(const u8 *const*)(r+0x144) : 0;
+  return record && r[0xc]==2 && !(channel_tone(record,0)[0]&0xc0);
+}
 static u8 *settings_ptr(void){ u8 *r=radio_ptr(); return r? *(u8**)(r+0x28) : 0; }
 /* scope span: 37 bars at 5 / 6.25 / 10 / 12.5 / 25 kHz.  Span code in EEPROM byte 0xFC (bits 0-2), just
    after the 0x60-byte settings block 0x9C..0xFB: no stock code reads or writes it (only the factory-reset
@@ -237,23 +267,28 @@ static const struct { const char *name; u32 rgb; u8 red_mix; } LED_COLORS[]={
   {"Orange",0xD96524u,12},{"Red",0xDF4141u,16}
 };
 #define LED_COLOR_COUNT (sizeof(LED_COLORS)/sizeof(LED_COLORS[0]))
-#define CUSTOM_THEME 3
+enum { THEME_LCARS=3, CUSTOM_THEME=4, THEME_LOGGING_ROW=5 };
+/* Keep User's existing EEPROM code 3 and use the next free code for LCARS.
+   The same mapping translates in both directions. */
+static u8 theme_code(u8 index){ return index<3? index : index^7u; }
+#define LOGGING_TITLE "Logging Info"
 #define CUSTOM_OPTION_TAG 0x40
 #define CUSTOM_PREVIOUS_TAG 0xc0
 #define CUSTOM_LEGACY_TAG 0xa0
 #define CUSTOM_EXTRA_PALETTE 0x80
 #define CUSTOM_PALETTE_MASK (0x23 | CUSTOM_EXTRA_PALETTE)
-enum { FIRST_EXTRA_PALETTE=8, STORED_PALETTE_COUNT=11, CUSTOM_PALETTE_COUNT=7 };
+enum { PALETTE_LCARS=7, FIRST_EXTRA_PALETTE=8, STORED_LCARS=11,
+       STORED_PALETTE_COUNT=12, CUSTOM_PALETTE_COUNT=8 };
 /* Keep the EEPROM IDs stable. Old selections use these menu rows:
    Slate -> Dark; GitHub Light -> Stock; Glacier -> Paper; Midnight Plum -> Dracula. */
-static const u8 PALETTE_ROWS[STORED_PALETTE_COUNT]={0,1,2,1,0,3,4,5,6,6,5};
-static const u8 PALETTE_IDS[CUSTOM_PALETTE_COUNT]={0,1,2,5,6,7,8};
+static const u8 PALETTE_ROWS[STORED_PALETTE_COUNT]={0,1,2,1,0,3,4,5,6,6,5,PALETTE_LCARS};
+static const u8 PALETTE_IDS[CUSTOM_PALETTE_COUNT]={0,1,2,5,6,7,8,STORED_LCARS};
 #define CUSTOM_STOCK_FONT 4
 #define CUSTOM_HIDE_METER 8
 #define CUSTOM_DIM_BLINK 16
 #define CUSTOM_DEFAULT (CUSTOM_STOCK_FONT|CUSTOM_DIM_BLINK)  /* Stock colours and font, meter on */
 static int custom_active(void){
-  return S->magic==SMAGIC && (S->theme==CUSTOM_THEME || (S->profile_mask&(1u<<S->theme)));
+  return S->magic==SMAGIC && (S->theme>=THEME_LCARS || (S->profile_mask&(1u<<S->theme)));
 }
 static u8 custom_preset_id(void){
   u8 v=S->custom_options;
@@ -265,14 +300,66 @@ static u8 user_base_row(void){
 }
 static int profile_save(void);
 static u8 theme_palette(void){
+  if (S->theme==THEME_LCARS) return PALETTE_LCARS;
   if (S->theme!=CUSTOM_THEME) return S->theme;
   return S->palette_is_user? PALETTE_ROWS[S->palette_base] : custom_preset();
 }
+static int lcars_active(void){ return S->magic==SMAGIC && theme_palette()==PALETTE_LCARS; }
+#ifdef TEMPEST_LCARS_KEYPRESS
+/* The stock keyboard sound schedules one PWM note. Keep its speaker routing
+   and stop timer, and reserve a note code for the sample from Keypress 3. */
+enum { LCARS_KEYPRESS_NOTE=0xfffe, LCARS_KEYPRESS_MS=145,
+       LCARS_KEYPRESS_LEAD_UPDATES=1500, LCARS_KEYPRESS_SAMPLES=912 };
+typedef struct { u16 hz, padding; u32 ms; } beep_note_t;
+typedef struct {
+  u16 channel, position, phase, configured, length, reserved;
+  volatile u16 *compare, *timer;
+} keypad_pwm_t;
+
+void lcars_keypress(void *radio, u32 backend, u32 speaker, u32 count, const beep_note_t *notes, u32 repeats){
+  static const beep_note_t keypress={LCARS_KEYPRESS_NOTE,0,LCARS_KEYPRESS_MS};
+  FN(0xf91c,void(*)(void*,u32,u32,u32,const beep_note_t*,u32))
+    (radio,backend,speaker,count,lcars_active()? &keypress : notes,repeats);
+}
+
+void lcars_pwm_start(u32 timer, u32 channel, u32 hz){
+  if (hz!=LCARS_KEYPRESS_NOTE){
+    FN(0xc78a,void(*)(u32,u32,u32))(timer,channel,hz);
+    return;
+  }
+  /* The stock initializer enables the priority-0xf0 PWM interrupt. Keep
+     that IRQ masked until the first sample and its sentinel are installed. */
+  u32 mask;
+  __asm__ volatile("mrs %0, basepri; msr basepri_max, %1" : "=&r"(mask) : "r"(0xf0u) : "memory");
+  FN(0xc78a,void(*)(u32,u32,u32))(timer,channel,4000);
+  volatile keypad_pwm_t *pwm=(volatile keypad_pwm_t*)0x1fff934c;
+  pwm->position=0;
+  pwm->length=0;
+  __asm__ volatile("msr basepri, %0" : : "r"(mask) : "memory");
+}
+
+void lcars_pwm_sample(volatile keypad_pwm_t *pwm){
+  const u8 *samples=(const u8*)0x7fdb4u;
+  /* The stock compare ISR runs at 100 kHz. Start the 8 kHz clip
+     after 15 ms for speaker settling, then hold neutral duty to stop. */
+  u32 position=pwm->position;
+  u32 value=16;
+  if (position<LCARS_KEYPRESS_LEAD_UPDATES+LCARS_KEYPRESS_SAMPLES*25u/2u){
+    if (position>=LCARS_KEYPRESS_LEAD_UPDATES){
+      u32 bit=((position-LCARS_KEYPRESS_LEAD_UPDATES)*2u/25u)*5u;
+      const u8 *packed=samples+(bit>>3);
+      value=((packed[0]|((u32)packed[1]<<8))>>(bit&7u))&31u;
+    }
+    pwm->position=position+1;
+  }
+  *pwm->compare=(u32)pwm->timer[2]*value>>6;
+}
+#endif
 static u16 active_palette_overrides(void){ return S->palette_is_user? S->palette_enabled : 0; }
-enum { DISPLAY_TAKEOVER=2, DISPLAY_SOFTKEYS=4, DISPLAY_PLAIN_CARDS=8, PALETTE_NO_USER=16, PALETTE_RESET_PENDING=32 };
+enum { DISPLAY_TAKEOVER=2, DISPLAY_SOFTKEYS=4, DISPLAY_PLAIN_CARDS=8, PALETTE_NO_USER=16, PALETTE_RESET_PENDING=32, DISPLAY_MDC_MUTE=64 };
 static int custom_minimal(void){ return custom_active() && S->custom_minimal; }
 static int hide_main_bar(void){
-  return S->sk_hide || (custom_active() && !(S->custom_display&DISPLAY_SOFTKEYS));
+  return lcars_active() || S->sk_hide || (custom_active() && !(S->custom_display&DISPLAY_SOFTKEYS));
 }
 static int floating_cards(void){ return custom_active() && !(S->custom_display&DISPLAY_PLAIN_CARDS); }
 static int custom_meter_hidden(void){ return CFG.enable && custom_active() && (S->custom_options&CUSTOM_HIDE_METER); }
@@ -284,7 +371,8 @@ static const u32 SWATCH_RGB[]={
   0x121E36u,0x1E3C8Cu,0x0000FFu,0x00B2EDu,0x77BBF7u,0xD8EAFFu,
   0x0D302Bu,0x125347u,0x138477u,0x35BA9Au,0x71DDBDu,0xD1F4DEu,
   0x352719u,0x674627u,0xA36F21u,0xD6A123u,0xFBCF62u,0xFFF0CCu,
-  0x391D29u,0x6F2F48u,0xA83F57u,0xDF6477u,0xF4A9C6u,0xFFE1ECu
+  0x391D29u,0x6F2F48u,0xA83F57u,0xDF6477u,0xF4A9C6u,0xFFE1ECu,
+  0x22132Fu,0x4C245Du,0x6436A3u,0x8954D6u,0xB592F0u,0xE4D5FAu
 };
 #define SWATCH_COUNT (sizeof(SWATCH_RGB)/sizeof(SWATCH_RGB[0]))
 static u32 color_choice(int role,u32 fallback){
@@ -302,7 +390,7 @@ static u32 color_choice(int role,u32 fallback){
 #define PROFILE_BYTES (8+COLOR_ROLES+2)
 #define PROFILE_MAGIC 0x31465250u  /* PRF1 */
 #define PROFILE_OPTIONS_MASK (CUSTOM_STOCK_FONT|CUSTOM_HIDE_METER|CUSTOM_DIM_BLINK)
-#define PROFILE_DISPLAY_MASK (DISPLAY_TAKEOVER|DISPLAY_SOFTKEYS|DISPLAY_PLAIN_CARDS)
+#define PROFILE_DISPLAY_MASK (DISPLAY_TAKEOVER|DISPLAY_SOFTKEYS|DISPLAY_PLAIN_CARDS|DISPLAY_MDC_MUTE)
 #define PROFILE_DEFAULT_DISPLAY (DISPLAY_SOFTKEYS|DISPLAY_PLAIN_CARDS)
 static u16 record_crc(const u8 *p,int count){
   u16 crc=0xffff;
@@ -324,11 +412,34 @@ static int record_read(u8 *p,int count,u32 address,u32 magic,u8 *writable,int sl
   *writable|=(u8)(1u<<slot);
   return record_crc(p,count)==(u16)(p[count-2]|p[count-1]<<8);
 }
-static int palette_read(u8 *p,int slot){
-  if (!record_read(p,PALETTE_BYTES,EE_PALETTE,PALETTE_MAGIC,&S->palette_writable,slot) ||
-      p[5]>=STORED_PALETTE_COUNT || p[6]>=64) return 0;
+static int palette_read(u8 *p,u8 *writable,int slot){
+  if (!record_read(p,PALETTE_BYTES,EE_PALETTE,PALETTE_MAGIC,writable,slot) ||
+      p[5]>=STORED_PALETTE_COUNT || (p[6]&0x80)) return 0;
   for (int i=0;i<COLOR_ROLES;i++) if (p[7+i]>=SWATCH_COUNT) return 0;
   return 1;
+}
+static int palette_latest(u8 *a,u8 *b,u8 *writable){
+  int valid_a=palette_read(a,writable,0), valid_b=palette_read(b,writable,1);
+  if (!valid_a && !valid_b) return -1;
+  return valid_b && (!valid_a || (u8)(b[4]-a[4])<128u);
+}
+
+/* Called by the picture splash before the normal UI state has been created. */
+int lcars_boot_selected(void){
+  u8 theme;
+  if (!EE_READ(EE_SPAN,&theme,1)) return 0;
+  theme>>=5;
+  if (theme==theme_code(THEME_LCARS)) return 1;
+  if (theme!=theme_code(CUSTOM_THEME)) return 0;
+  u8 a[PALETTE_BYTES], b[PALETTE_BYTES], writable=0;
+  int slot=palette_latest(a,b,&writable);
+  if (slot>=0){
+    const u8 *record=slot? b : a;
+    if (record[6]&PALETTE_RESET_PENDING) return 0;
+    if (record[6]&1) return record[5]==STORED_LCARS;
+  }
+  u8 options;
+  return EE_READ(EE_CUSTOM,&options,1) && (options&0xe3)==(CUSTOM_EXTRA_PALETTE|(STORED_LCARS&3));
 }
 static void apply_swatches(const u8 *colors){
   S->palette_enabled=0;
@@ -345,15 +456,14 @@ static void palette_load(void){
   S->user_reset_pending=0;
   S->palette_slot=S->palette_generation=S->palette_base=S->palette_is_user=S->palette_have=0;
   apply_swatches(0);
-  int valid_a=palette_read(a,0), valid_b=palette_read(b,1);
-  if (!valid_a && !valid_b) return;
-  int second=valid_b && (!valid_a || (u8)(b[4]-a[4])<128u);
+  int second=palette_latest(a,b,&S->palette_writable);
+  if (second<0) return;
   const u8 *p=second? b : a;
   S->palette_slot=(u8)second;
   S->palette_generation=p[4];
   S->palette_base=p[5];
   S->palette_is_user=p[6]&1u;
-  S->custom_display=p[6]&(DISPLAY_TAKEOVER|DISPLAY_SOFTKEYS|DISPLAY_PLAIN_CARDS);
+  S->custom_display=p[6]&PROFILE_DISPLAY_MASK;
   S->palette_have=!(p[6]&PALETTE_NO_USER);
   S->user_reset_pending=!!(p[6]&PALETTE_RESET_PENDING);
   apply_swatches(p+7);
@@ -439,15 +549,33 @@ static int profile_read(u8 *p,u8 theme,u8 *writable,int slot){
   for (int i=0;i<COLOR_ROLES;i++) if (p[8+i]>=SWATCH_COUNT) return 0;
   return 1;
 }
-static int profile_customized(const u8 *p){
-  if (p[5]!=CUSTOM_STOCK_FONT || p[6]!=PROFILE_DEFAULT_DISPLAY || p[7]) return 1;
+static u32 profile_defaults_word(u8 theme){
+  /* Options, display bits and scan/font options in profile record order. */
+  if (theme==THEME_LCARS){
+#if defined(TEMPEST_TAHOMA) || defined(TEMPEST_ANTONIO)
+    return (2u<<16)|(DISPLAY_TAKEOVER<<8);
+#else
+    return CUSTOM_STOCK_FONT|(DISPLAY_TAKEOVER<<8);
+#endif
+  }
+  return CUSTOM_STOCK_FONT|(PROFILE_DEFAULT_DISPLAY<<8);
+}
+static int profile_customized(const u8 *p,u8 theme){
+  u32 changes=(rd32(p+4)>>8)^profile_defaults_word(theme);
+#ifdef TEMPEST_TAHOMA
+  /* Older profiles retain their font bits for compatibility. The fixed face
+     is independent of those bits, so they cannot mark a theme customized. */
+  changes&=~(CUSTOM_STOCK_FONT|(2u<<16));
+#endif
+  if (changes) return 1;
   for (int i=0;i<COLOR_ROLES;i++) if (p[8+i]) return 1;
   return 0;
 }
 static void profile_defaults(void){
-  S->custom_options=CUSTOM_STOCK_FONT;
-  S->custom_display=PROFILE_DEFAULT_DISPLAY;
-  set_scan_options(0);
+  u32 defaults=profile_defaults_word(S->theme);
+  S->custom_options=(u8)defaults;
+  S->custom_display=(u8)(defaults>>8);
+  set_scan_options((u8)(defaults>>16));
   apply_swatches(0);
 }
 static void profiles_load(void){
@@ -457,7 +585,7 @@ static void profiles_load(void){
     int valid_a=profile_read(a,theme,&writable,0), valid_b=profile_read(b,theme,&writable,1);
     int second=valid_b && (!valid_a || (u8)(b[4]-a[4])<128u);
     const u8 *p=second? b : valid_a? a : 0;
-    if (p && profile_customized(p)) S->profile_mask|=(u8)(1u<<theme);
+    if (p && profile_customized(p,theme)) S->profile_mask|=(u8)(1u<<theme);
     if (S->theme!=theme) continue;
     S->palette_slot=(u8)second;
     S->palette_generation=p? p[4] : 0;
@@ -489,7 +617,7 @@ static int profile_save(void){
   S->palette_slot=(u8)slot;
   S->palette_generation=p[4];
   u8 bit=(u8)(1u<<S->theme);
-  S->profile_mask=(S->profile_mask&~bit)|(profile_customized(p)? bit : 0);
+  S->profile_mask=(S->profile_mask&~bit)|(profile_customized(p,S->theme)? bit : 0);
   if (S->status_window) WM_InvalAll(S->status_window);
   return 1;
 }
@@ -501,8 +629,8 @@ static int profile_save(void){
 #define STOCK_SCAN_PA9 FN(0x34a7c,void(*)(void*,u32))
 #define STOCK_PA13_STATE (*(const volatile u8*)0x1fff92aau)
 
-static int custom_scan_dim(void){
-  if (!custom_active() || !(S->custom_options&CUSTOM_DIM_BLINK)) return 0;
+static int custom_scan_led(void){
+  if (!custom_active()) return 0;
   const volatile u8 *radio=(const volatile u8*)S->custom_scan_radio;
   return radio && radio[0xc]==3 && radio[0xd]!=1 && !(RXDRV[0]&1);
 }
@@ -511,7 +639,7 @@ static int custom_scan_dim(void){
 u32 custom_scan_interval(const void *ctx){
   /* This hook runs on every factory scan timer callback, including those
      where the RF scheduler does not advance. Fast changes only its divisor. */
-  if (custom_scan_dim()){
+  if (custom_scan_led() && (S->custom_options&CUSTOM_DIM_BLINK)){
     u8 next=S->custom_blink_ticks+1u;
     S->custom_blink_ticks=next>=DIM_BLINK_PERIOD? 0 : next;
   }
@@ -519,20 +647,20 @@ u32 custom_scan_interval(const void *ctx){
   const u8 *radio=*(const u8 *const*)((const u8*)ctx+4);
   if (!radio || radio[0xc]!=3 || radio[0xd]!=0 || (RXDRV[0]&1)) return STOCK_SCAN_TICKS;
   const u8 *channel=*(const u8 *const*)(radio+0x144);
-  return channel && !(channel[0x18]&0xc0)? 10 : STOCK_SCAN_TICKS;
+  return channel && !(channel_tone(channel,0)[0]&0xc0)? 10 : STOCK_SCAN_TICKS;
 }
 void custom_scan_pa9(void *ctx,u32 on){
-  if (custom_scan_dim()){ S->custom_led_red=(u8)on; return; }
+  if (custom_scan_led() && S->custom_led_active){ S->custom_led_red=(u8)on; return; }
   STOCK_SCAN_PA9(ctx,on);
 }
 void custom_scan_status(void *ctx,u32 on){
-  if (custom_scan_dim()) return;
+  if (custom_scan_led()) return;
   u8 *radio=*(u8**)((u8*)ctx+4);
   const u32 *vtable=*(const u32**)(radio+0x8c);
   ((void(*)(u32,u32))vtable[6])(0,on);
 }
 void custom_systick(void){
-  if (!custom_scan_dim()){
+  if (!custom_scan_led()){
     if (S->magic==SMAGIC && S->custom_led_active){
       /* Preserve any new stock writes across the handoff. The stock PA13
          driver caches its requested state, even if it skipped a GPIO write. */
@@ -560,8 +688,8 @@ void custom_systick(void){
     S->custom_led_accumulator=0;
     S->custom_led_active=1;
   }
-  /* SysTick drives the quarter-duty brightness during each on interval. */
-  u32 duty=S->custom_blink_ticks<DIM_BLINK_TICKS? DIM_LED_DUTY : 0u;
+  u32 duty=(S->custom_options&CUSTOM_DIM_BLINK)?
+    (S->custom_blink_ticks<DIM_BLINK_TICKS? DIM_LED_DUTY : 0u) : ((u32)S->custom_led_red<<8);
   u32 red_duty=(duty*LED_COLORS[S->custom_led_color].red_mix+8u)>>4;
   u32 red=(S->custom_led_accumulator&255u)+red_duty;
   u32 green=(S->custom_led_accumulator>>8)+duty-red_duty;
@@ -575,7 +703,7 @@ void custom_systick(void){
   }
 }
 #ifdef TEMPEST_FONT_BANK
-#define CUSTOM_FONT_BANK ((const u32*)0x7be00u)
+#define CUSTOM_FONT_BANK ((const u32*)0x7c100u)
 #ifdef TEMPEST_NATIVE_DIGITS
 #define CUSTOM_FONT_MAX_RANGES 16u
 #else
@@ -583,19 +711,28 @@ void custom_systick(void){
 #endif
 #define CUSTOM_FONT_MAGIC 0x31544643u  /* CFT1 */
 #ifdef TEMPEST_TYPEFACE
-#define TYPEFACE_BANK ((const u32*)0x7c400u)
+#ifdef TEMPEST_TAHOMA
+#define TYPEFACE_BANK ((const u32*)0x7cfa4u)
+#else
+#define TYPEFACE_BANK ((const u32*)0x7c700u)
+#endif
 const void *custom_typeface_face(const void *face){
   if (!face || TYPEFACE_BANK[0]!=0x31465054u || TYPEFACE_BANK[1]!=4) return face;  /* TPF1 */
   for (int i=0;i<4;i++){
     const u32 *entry=TYPEFACE_BANK+2+2*i;
     if ((u32)face==entry[0] || (u32)face==entry[1]){
+#ifdef TEMPEST_TAHOMA
+      int alternate=1;
+#else
       int alternate=custom_active() && S->custom_typeface && !(S->custom_options&CUSTOM_STOCK_FONT);
+#endif
       return (const void*)entry[alternate];
     }
   }
   return face;
 }
 #endif
+#ifdef TEMPEST_FONT_PICKER
 const void *custom_font_bitmap(const void *bitmap){
   u32 addr=(u32)bitmap;
   if (!custom_active() || (S->custom_options&CUSTOM_STOCK_FONT) || addr<0x67c14 || addr>=0x70730) return bitmap;
@@ -612,6 +749,7 @@ const void *custom_font_bitmap(const void *bitmap){
   }
   return bitmap;
 }
+#endif
 #endif
 #else
 #define theme_palette() (S->theme)
@@ -652,11 +790,12 @@ static void span_load(void){
   if (!settings_ptr()) return;                 /* boot not finished */
   u8 b=0; EE_READ(EE_SPAN,&b,1);
   S->ptt_on = ((b>>3)&3)==1;                   /* D003: bits 3-4 = 01 -> side-key PTT on (blank 0xFF / 0x00 = off) */
-  S->theme = (u8)((b>>5)&3);                      /* D020: bits 5-6 = theme */
 #ifdef TEMPEST_CUSTOM_THEME
-  if (S->theme==CUSTOM_THEME && (b&0x80)) S->theme=0;   /* erased 0xFF remains Stock */
+  u8 saved=b>>5;
+  S->theme=saved<=4? theme_code(saved) : 0;       /* erased 0xFF remains Stock */
   theme_settings_load();
 #else
+  S->theme = (u8)((b>>5)&3);                      /* D020: bits 5-6 = theme */
   if (S->theme>2) S->theme=0;
 #endif
   b&=7; S->span = b<5? b : 0; S->span_ok=1;
@@ -678,10 +817,264 @@ static void scope_save(void){
   st[SET_SCOPE]=v; EE_WRITE(0x9c+SET_SCOPE,1,st+SET_SCOPE,1);
 }
 
+#ifdef TEMPEST_CUSTOM_THEME
+enum {
+  MDC_SYNC = 1u<<1, MDC_FIFO = 1u<<12, MDC_FINISHED = 1u<<13,
+  MDC_IRQS = MDC_SYNC|MDC_FIFO|MDC_FINISHED,
+  MDC_RX = 0x1008, MDC_FIFO_THRESHOLD = 4, MDC_SYNC_STATUS = 0xc0,
+  MDC_AF_MODE = 0x0f00, MDC_AF_FM = 0x0100, MDC_TIMEOUT_MS = 200, MDC_DISPLAY_MS = 4000, MDC_PROBE_MS = 250
+};
+
+/* The BK4819 uses 1 for a 1200 Hz mark (no data transition). Match the
+   last 32 marks/spaces of the 40-bit MDC sync. With automatic preamble
+   selection, the sync MSB also selects the modem's preamble polarity.
+   See the BK4819 V3 register list and the UV-K5 MDC receive setup. */
+static const struct { u16 value; u8 reg; } MDC_REGS[MDC_REG_COUNT] = {
+  {MDC_RX,0x59}, {0x3f03,0x58}, {0x3065,0x72}, {0x00e0,0x70},
+  {0x7240,0x5a}, {0x99a7,0x5b}, {0x5625,0x5c}, {0x0d00,0x5d},
+  {(64u<<3)|MDC_FIFO_THRESHOLD,0x5e}
+};
+
+static int mdc_enabled(void){
+  return custom_active() && (S->custom_display&DISPLAY_MDC_MUTE);
+}
+
+static void logging_refresh(void){
+  if (S->pg_which==PAGE_LOGGING && S->pg_ov) WM_Invalidate(S->pg_ov);
+}
+
+static void log_event(u8 kind,u16 value){
+  u8 slot=S->log_next;
+  S->events[slot]=(radio_event_t){RTOS_TICKS,value,kind};
+  S->log_next=(u8)((slot+1)%LOG_CAPACITY);
+  if (S->log_count<LOG_CAPACITY) S->log_count++;
+  logging_refresh();
+}
+
+static void mdc_rearm(void){
+  S->mdc_words=0;
+  bk_write(0x59,0xc008);    /* clear both FSK FIFOs before enabling RX */
+  bk_write(0x59,MDC_RX);
+}
+
+static void mdc_begin(u32 status){
+  if (S->mdc_receiving) return;
+  if (S->mdc_syncs<255) S->mdc_syncs++;
+  S->mdc_sync_seen=1;
+  S->mdc_negative=(status>>7)&1u;
+  S->mdc_af=(u16)bk_read(0x47);
+  S->mdc_start=RTOS_TICKS;
+  S->mdc_receiving=1;
+  if ((S->mdc_af&MDC_AF_MODE)==MDC_AF_FM) bk_write(0x47,S->mdc_af);
+  logging_refresh();
+}
+
+static void mdc_release(void){
+  if (!S->mdc_receiving) return;
+  S->mdc_receiving=0;
+  if ((S->mdc_af&MDC_AF_MODE)==MDC_AF_FM) bk_write(0x47,S->mdc_af);
+}
+
+__attribute__((minsize,noinline)) static void mdc_disarm(void){
+  if (!S->mdc_armed) return;
+  mdc_release();
+  S->mdc_armed=0;
+  S->mdc_setup=0;
+  S->mdc_valid=0;
+  u32 mask=bk_read(0x3f);
+  bk_write(0x3f,(mask&~MDC_IRQS)|S->mdc_irq_mask);
+  for (u32 i=0;i<MDC_REG_COUNT;i++){
+    u32 reg=MDC_REGS[i].reg;
+    if (bk_read(reg)==MDC_REGS[i].value) bk_write(reg,S->mdc_saved[i]);
+  }
+}
+
+/* Stock can use the tone generator for beeps and can replace the IRQ mask
+   when restoring RX. Yield the modem to tone writes and preserve other IRQs. */
+__attribute__((minsize)) u32 mdc_write_filter(u32 reg,u32 value){
+  if (S->magic!=SMAGIC || !S->mdc_armed) return value;
+  if (reg==0x70) mdc_disarm();
+  else if (reg==0x3f){
+    S->mdc_irq_mask=(u16)(value&MDC_IRQS);
+    value|=MDC_IRQS;
+  } else if (S->mdc_receiving){
+    S->mdc_af=(u16)value;
+    if ((value&MDC_AF_MODE)==MDC_AF_FM) value&=~MDC_AF_MODE;
+  }
+  return value;
+}
+
+static int mdc_configured(void){
+  return (bk_read(0x59)&MDC_RX)==MDC_RX && bk_read(0x58)==MDC_REGS[1].value &&
+         (bk_read(0x3f)&MDC_IRQS)==MDC_IRQS;
+}
+
+/* Runs in the stock receiver task before its interrupt status read. */
+__attribute__((minsize)) u32 mdc_poll(const u8 *radio){
+  int rx=radio[0xc]==2 || radio[0xc]==3;
+  if (!CFG.enable || !mdc_enabled() || !rx || radio[0xd]==1 || (radio[8]&2) || !(bk_read(0x30)&1)){
+    if (S->magic==SMAGIC) mdc_disarm();
+  } else if (!S->mdc_armed){
+    /* The stock tone generator shares REG_70/72. Wait for both tone
+       generators and any other FSK setup to be idle before taking them. */
+    if (!(bk_read(0x70)&0x8080) && !(bk_read(0x58)&1)){
+      for (u32 i=0;i<MDC_REG_COUNT;i++){
+        u32 reg=MDC_REGS[i].reg;
+        S->mdc_saved[i]=(u16)bk_read(reg);
+        if (i) bk_write(reg,MDC_REGS[i].value);  /* REG_59 is enabled last. */
+      }
+      u32 mask=bk_read(0x3f);
+      S->mdc_irq_mask=(u16)(mask&MDC_IRQS);
+      bk_write(0x3f,mask|MDC_IRQS);
+      mdc_rearm();
+      S->mdc_armed=1;
+      S->mdc_sync_seen=0;
+      S->mdc_probe=RTOS_TICKS;
+      S->mdc_setup=mdc_configured()? 1 : 2;
+      logging_refresh();
+    }
+  } else {
+    u32 now=RTOS_TICKS;
+    if (S->mdc_valid && now-S->mdc_seen>=MDC_DISPLAY_MS) S->mdc_valid=0;
+    if (!S->mdc_receiving && now-S->mdc_probe>=MDC_PROBE_MS){
+      S->mdc_probe=now;
+      if (!mdc_configured()){
+        mdc_disarm();
+        S->mdc_setup=2;
+        logging_refresh();
+      }
+    }
+    if (S->mdc_receiving && now-S->mdc_start>=MDC_TIMEOUT_MS){
+      mdc_release();
+      mdc_rearm();
+      log_event(LOG_MDC_TIMEOUT,0);
+    }
+  }
+  u32 status=bk_read(0x0c);
+  if (S->magic==SMAGIC && S->mdc_armed && !(status&1u)){
+    /* Sync polarity is independently observable, even when REG_0C did
+       not report a pending interrupt. Treat a held latch as one burst. */
+    u32 sync=bk_read(0x0b)&MDC_SYNC_STATUS;
+    if (!sync) S->mdc_sync_seen=0;
+    else if (!S->mdc_sync_seen) mdc_begin(sync);
+  }
+  return status;
+}
+
+__attribute__((minsize,noinline)) static u8 mdc_decode(void){
+  u8 fields[6]={0};
+  u32 invert=S->mdc_negative? 0 : 0xffffu;
+  /* Convert the FIFO's marks to transitions and reconstruct the data bits
+     from the final sync bit. Undo the interleave for the six CRC bytes. */
+  u32 bit=1;
+  for (u32 i=0;i<16*MDC_FRAME_WORDS;i++){
+    u32 word=S->mdc_fifo[i/16]^invert;
+    bit^=(word>>((i&8)|(7-i%8)))&1u;
+    u32 j=(i%16)*7+i/16;
+    if (j<8*sizeof(fields)) fields[j/8]|=(u8)(bit<<(j%8));
+  }
+  u32 crc=0;
+  for (u32 i=0;i<4;i++){
+    crc^=fields[i];
+    for (u32 j=0;j<8;j++) crc=(crc>>1)^((crc&1)? 0x8408 : 0);
+  }
+  if ((crc^0xffffu)!=(u32)(fields[4]|fields[5]<<8)) return LOG_MDC_CRC;
+  int ptt=(fields[0]==1 && (fields[1]==0 || fields[1]==0x80)) ||
+          (fields[0]==0 && fields[1]==0x80);
+  if (!ptt) return LOG_MDC_OTHER;
+  S->mdc_id=(u16)(fields[2]<<8|fields[3]);
+  S->mdc_seen=RTOS_TICKS;
+  S->mdc_valid=1;
+  if (S->mdc_ids<255) S->mdc_ids++;
+  return LOG_MDC_ID;
+}
+
+/* Acknowledge before reading the BK4819 vector when MDC is active. Return
+   the stock 16-bit vector unchanged, with bit 16 marking an MDC event. */
+__attribute__((minsize)) u32 mdc_flags(u32 reg){
+  if (S->magic!=SMAGIC || !S->mdc_armed){
+    u32 flags=bk_read(reg);
+    bk_write(reg,0);
+    return flags;
+  }
+  bk_write(reg,0);
+  u32 flags=bk_read(reg);
+  if ((flags&MDC_IRQS) && !S->mdc_receiving) mdc_begin(bk_read(0x0b));
+  if (flags&(MDC_FIFO|MDC_FINISHED)){
+    u32 end=flags&MDC_FINISHED? MDC_FRAME_WORDS : S->mdc_words+MDC_FIFO_THRESHOLD;
+    if (end>MDC_FRAME_WORDS) end=MDC_FRAME_WORDS;
+    while (S->mdc_words<end) S->mdc_fifo[S->mdc_words++]=(u16)bk_read(0x5f);
+    if (S->mdc_words==MDC_FRAME_WORDS){
+      if (S->mdc_frames<255) S->mdc_frames++;
+      u8 event=mdc_decode();
+      mdc_release();
+      mdc_rearm();
+      log_event(event,event==LOG_MDC_ID? S->mdc_id : 0);
+    }
+  }
+  return flags|((flags&MDC_IRQS)? 0x10000u : 0);
+}
+
+static int mdc_visible(void){
+  return mdc_enabled() && S->mdc_valid && RTOS_TICKS-S->mdc_seen<MDC_DISPLAY_MS;
+}
+
+static void format_mdc_id(char *b,u16 id){
+  static const char hex[]="0123456789ABCDEF";
+  b[0]='M'; b[1]='D'; b[2]='C'; b[3]=' ';
+  for (int i=7;i>=4;i--,id>>=4) b[i]=hex[id&15];
+  b[8]=0;
+}
+
+__attribute__((minsize,noinline)) static int mdc_label(char *b){
+  if (!mdc_visible()) return 0;
+  format_mdc_id(b,S->mdc_id);
+  return 1;
+}
+#endif
+
+#ifdef TEMPEST_DMR_CAPTURE
+enum { BK_AF_FILTERS = 0x2b, BK_RX_FILTER_BYPASS = 0x0700 };
+
+static void dmr_capture_release(void){
+  if (!S->dmr_rx_filters) return;
+  u32 filters=bk_read(BK_AF_FILTERS);
+  if ((filters&BK_RX_FILTER_BYPASS)==BK_RX_FILTER_BYPASS)
+    bk_write(BK_AF_FILTERS,(filters&~BK_RX_FILTER_BYPASS)|(S->dmr_rx_filters&BK_RX_FILTER_BYPASS));
+  S->dmr_rx_filters=0;
+}
+
+/* Bench output for an external decoder. Monitor opens the audio path before a burst. */
+static void dmr_capture_update(const u8 *radio){
+  if (CFG.enable && S->layout==1 && VFOLIST[0]==1 && S->scope_off && S->hdlg &&
+      radio[0xc]==2 && radio[0xd]!=1 && (radio[8]&0x0a)==2){
+    if (!S->dmr_rx_filters){
+      u32 filters=bk_read(BK_AF_FILTERS);
+      S->dmr_rx_filters=(filters&BK_RX_FILTER_BYPASS)|1;
+      bk_write(BK_AF_FILTERS,filters|BK_RX_FILTER_BYPASS);
+    }
+  } else {
+    dmr_capture_release();
+  }
+}
+#endif
+
+static void release_tone_probe(void);
 /* stock RX setup calls this instead of bk_setfreq: remember the home channel */
 void hf_hook(u32 hz){
   st_init();
-  if (S->home!=hz){ S->home=hz; S->quiet=0; S->settle=2; }
+  if (S->home!=hz){
+#ifdef TEMPEST_DMR_CAPTURE
+    dmr_capture_release();
+#endif
+    release_tone_probe();
+    S->tn_kind=S->tn_rxt=S->tn_hold=0;
+#ifdef TEMPEST_CUSTOM_THEME
+    S->mdc_valid=0;
+    if (S->mdc_receiving){ mdc_release(); mdc_rearm(); }
+#endif
+    S->home=hz; S->quiet=0; S->settle=2;
+  }
   bk_setfreq(hz);
 }
 
@@ -735,6 +1128,10 @@ __attribute__((minsize)) static void recentre(u32 f){
 
 /* one hop: measure n points of the sweep, then straight back to the home channel */
 static void hop_maybe(int busy, u32 want){
+#ifdef TEMPEST_CUSTOM_THEME
+  /* A scope hop restarts REG_30 and breaks the on-channel sync search. */
+  if (mdc_enabled()) return;
+#endif
   int oncentre = S->home && S->home==S->scope_center;
   u32 qt = want? CFG.dw_quiet : CFG.quiet_ticks;
   if (S->scope_off || busy || !oncentre || S->quiet<=qt) return;
@@ -782,54 +1179,42 @@ static char *utoa_(u32 v,char*p);
 void tag_update(void);
 int bw_label(char *b);
 static int bw_warn(void);
-static int tone_short(char *b);
 #define C_AMB 0xFFFFAA00u
-/* ---------------- D021: live CTCSS/DCS decode -------------------------------------------------------
-   The BK4819 has a CTCSS/DCS scanner (REG_51 = 0x300, results in REG_68 / REG_69+6A) that the stock
-   firmware only uses in its own tone-scan tool.  While the squelch is open on a channel without an RX
-   tone (REG_51 bit 15 clear = tone squelch off), REG_51 is put in scan mode and the result is decoded
-   with the stock helpers; when the squelch closes the previous REG_51 value is written back.  Channels
-   with an RX tone are left alone (their tone already matched, or audio would be closed): the scanner
-   result is still read and shown if the chip reports one (D021 test: does it?).  Never touched while
-   transmitting: the stock TX set-up writes REG_51 itself. */
-#define CX_RESULT  FN(0xb39e,u32(*)(u32*,u16*))     /* 1 CTCSS (0.1 Hz), 2 DCS (24-bit word), 0 none */
-#define DCS_INDEX  FN(0x35498,u32(*)(u32,u32))      /* (word, 2 normal / 3 inverted) -> table index or 0xff */
-#define CTCSS_TAB  ((const u16*)0x678e4)            /* 50 standard tones, 0.1 Hz */
-#define DCS_TAB    ((const u16*)0x67948)            /* 105 codes, 9-bit value printed in octal */
-/* D038/D039: yellow tag when the tone heard is not the channel's RX tone (2026-12-01).  The RX tone is
-   in the record at radio[0x144]: byte 0x18 bits 7:6 = 0 none / 1 CTCSS / 2 DCS N / 3 DCS I, low 4 bits +
-   byte 0x19 = 0.1 Hz or 9-bit DCS code (stock RX set-up 0x10652).  D038 used the chip's match bits (REG_0C)
-   and was yellow on every tone channel on the radio; D039 compares the decoded tone with the record:
-   CTCSS within 1 %, DCS through the same canonical form as the decoder (023I = 047N).  On a tone channel the
-   scanner reports a tone near the channel's own without scan mode (D021 test 4); if nothing decodes in
-   ~0.6 s, REG_51 goes to scan mode (written back when the squelch closes) to find a tone far from it.
-   Nothing found after ~1.5 s = "No tone" in yellow.  No RX tone set = never yellow. */
-#define DCS_WORD FN(0x97a2,u32(*)(u32,u32))     /* stock: (9-bit code, inverted) -> 23-bit DCS word */
-#define TN_CHK 10
-static u32 dcs_canon(u32 w,u32 *kind){ u32 i=DCS_INDEX(w,2); *kind=2; if (i>=105){ *kind=3; i=DCS_INDEX(w^0x7fffffu,2); } return i; }
-static int tone_same(void){
-  u32 t=S->tn_rxtone, v=S->tn_rxval;
-  if (t==1){ if (S->tn_kind!=1) return 0; if (v<50) v=CTCSS_TAB[v]; s32 e=(s32)S->tn_val-(s32)v; if (e<0) e=-e; return e*100<=(s32)v; }
-  if (S->tn_kind<2) return 0;
-  u32 kind, i=dcs_canon(DCS_WORD(v,t==3),&kind);
-  return i<105 && kind==S->tn_kind && DCS_TAB[i]==S->tn_val;
+/* The stock receiver owns tone-squelch configuration. Use the detector
+   only on an open, uncoded channel outside channel scan. */
+#define CX_RESULT  FN(0xb39e,u32(*)(u32*,u16*))
+#define DCS_INDEX  FN(0x35498,u32(*)(u32,u32))
+#define CTCSS_TAB  ((const u16*)0x678e4)  /* 0.1 Hz */
+#define DCS_TAB    ((const u16*)0x67948)
+
+static void release_tone_probe(void){
+  if (!S->tn_scan) return;
+  S->tn_scan=0;
+  if (bk_read(0x51)==0x300) bk_write(0x51,S->tn_save);
 }
-static int tone_warn(void){ return S->tn_warn==2; }
+
 void tone_tick(int tx){
-  if (tx){ S->tn_scan=0; S->tn_rxt=0; return; }     /* stock TX set-up owns REG_51 now */
+  if (tx){
+    S->tn_scan=S->tn_rxt=S->tn_hold=S->tn_kind=0;
+    return;
+  }
+  if (!can_read_tone()){
+    release_tone_probe();
+    S->tn_rxt=S->tn_hold=S->tn_kind=0;
+    return;
+  }
   if (!S->rx){
-    if (S->tn_scan){ S->tn_scan=0; if ((bk_read(0x51)&0xffff)==0x300) bk_write(0x51,S->tn_save); }
-    if (S->tn_rxt){ S->tn_rxt=0; S->tn_hold=45; }   /* keep the label ~3 s after the signal drops */
+    release_tone_probe();
+    if (S->tn_rxt){ S->tn_rxt=0; S->tn_hold=45; }
     else if (S->tn_hold && !--S->tn_hold){ S->tn_kind=0; S->dirty=1; }
     return;
   }
-  if (S->tn_rxt==0){ S->tn_kind=0; S->tn_hold=0; S->tn_warn=0; S->tn_chk=0; S->dirty=1; }
-  if (S->tn_rxt<255) S->tn_rxt++;
-  u32 r51=bk_read(0x51)&0xffff; S->tn_r51=(u16)r51;
-  if (S->tn_rxt==1){ u8 *r=radio_ptr(); u8 *ch= r? *(u8**)(r+0x144) : 0;
-    S->tn_rxtone= ch? ch[0x18]>>6 : 0; S->tn_rxval= ch? (u16)(((ch[0x18]&0xf)<<8)|ch[0x19]) : 0; }
-  if (!S->tn_rxtone) S->tn_warn=1;
-  if (!(r51&0x8000) && r51!=0x300){ S->tn_save=(u16)r51; bk_write(0x51,0x300); S->tn_scan=1; return; }
+  if (!S->tn_rxt){ S->tn_kind=0; S->tn_hold=0; S->dirty=1; }
+  S->tn_rxt=1;
+  u16 r51=(u16)bk_read(0x51);
+  if (r51&0x8000){ S->tn_scan=S->tn_kind=0; return; }
+  if (r51!=0x300){ S->tn_save=r51; bk_write(0x51,0x300); S->tn_scan=1; return; }
+  if (!S->tn_scan) return;
   u32 dcs=0; u16 ctc=0; u32 k=CX_RESULT(&dcs,&ctc);
   if (k==1 && ctc>=600 && ctc<=2600){
     u16 v=ctc; s32 best=0x7fff;            /* nearest standard tone within 1 %, else the measured value */
@@ -839,31 +1224,22 @@ void tone_tick(int tx){
     u32 kind=2, i=DCS_INDEX(dcs,2); if (i>=105){ kind=3; i=DCS_INDEX(dcs^0x7fffffu,2); }   /* inverted: complement, then normal search */
     if (i<105 && (S->tn_kind!=kind || S->tn_val!=DCS_TAB[i])){ S->tn_kind=(u8)kind; S->tn_val=DCS_TAB[i]; S->dirty=1; }
   }
-  if (S->tn_rxtone){                                   /* D039 verdict */
-    if (S->tn_kind){ u8 w= tone_same()? 1:2; if (w!=S->tn_warn){ S->tn_warn=w; S->dirty=1; } }
-    else if (!S->tn_scan){ if (++S->tn_chk>=TN_CHK && (r51&0x8000)){ S->tn_save=(u16)r51; bk_write(0x51,0x300); S->tn_scan=1; } }
-    else if (S->tn_rxt>22 && S->tn_warn!=2){ S->tn_warn=2; S->dirty=1; }
+}
+
+static int format_tone(char *b,u32 kind,u32 value){
+  if (!kind) return 0;
+  if (kind==1){
+    b[0]='P'; b[1]='L'; b[2]=' ';
+    char *p=utoa_(value/10,b+3); *p++='.'; *p++='0'+value%10; *p=0;
+  } else {
+    b[0]='D'; b[1]='P'; b[2]='L'; b[3]=' ';
+    b[4]='0'+((value>>6)&7); b[5]='0'+((value>>3)&7); b[6]='0'+(value&7);
+    b[7]=kind==2? 'N' : 'I'; b[8]=0;
   }
+  return 1;
 }
-/* label text: "CTC 141.3", "DCS 023N", "No tone" (after ~1.5 s of RX with nothing found), else 0.
-   Shown as a tag at the right of the receiving VFO panel's top row (2026-11-26), not on the meter. */
 int tone_label(char *b){
-  char *p=b;
-  if (S->tn_rxtone && !S->tn_warn) return 0;          /* D038: RX-tone channel, verdict not in yet */
-  if (S->tn_kind==1){ p[0]='C';p[1]='T';p[2]='C';p[3]=' '; p=utoa_(S->tn_val/10,p+4); *p++='.'; *p++='0'+S->tn_val%10; *p=0; }
-  else if (S->tn_kind>=2){ u16 v=S->tn_val; p[0]='D';p[1]='C';p[2]='S';p[3]=' '; p[4]='0'+((v>>6)&7); p[5]='0'+((v>>3)&7); p[6]='0'+(v&7);
-    p[7]= S->tn_kind==2? 'N':'I'; p[8]=0; p+=8; }
-  else if (S->rx && S->tn_rxt>22){ p[0]='N';p[1]='o';p[2]=' ';p[3]='t';p[4]='o';p[5]='n';p[6]='e';p[7]=0; }
-  else return 0;
-  return 1;
-}
-/* D031: short form for the waterfall info line (<= 38 px): "C141.3", "D023N", "No tn" */
-static int tone_short(char *b){
-  if (S->tn_kind==1){ b[0]='C'; char *p=utoa_(S->tn_val/10,b+1); *p++='.'; *p++='0'+S->tn_val%10; *p=0; return 1; }
-  if (!tone_label(b)) return 0;
-  if (S->tn_kind>=2){ b[0]='D'; for (int i=1;i<6;i++) b[i]=b[i+3]; b[6]=0; }      /* "DCS 023N" -> "D023N" */
-  else { b[3]='t'; b[4]='n'; b[5]=0; }                                              /* "No tone" -> "No tn" */
-  return 1;
+  return S->tn_kind && can_read_tone() && format_tone(b,S->tn_kind,S->tn_val);
 }
 
 /* ---------------- D031: narrow / wide detect --------------------------------------------------------
@@ -921,6 +1297,9 @@ static void activity_update(void);
 /* called from the radio tick (odd ticks, polls run on even ones); r = radio struct */
 void scope_tick(u8 *r){
   st_init(); th_install();
+#ifdef TEMPEST_DMR_CAPTURE
+  dmr_capture_update(r);
+#endif
 #ifdef TEMPEST_CUSTOM_THEME
   S->custom_scan_radio=(u32)r;
 #endif
@@ -947,7 +1326,11 @@ void scope_tick(u8 *r){
   rx_panels(0);                       /* green panel follows the VFO that receives */
   if (CFG.tone_decode) tone_tick(tx);
   if (CFG.bw_detect) bw_tick(tx);         /* D031 */
+#ifdef TEMPEST_CUSTOM_THEME
+  if (CFG.tone_decode || CFG.bw_detect || mdc_enabled()) tag_update();
+#else
   if (CFG.tone_decode || CFG.bw_detect) tag_update();
+#endif
   if (tx){ S->meter_dbm=-200; S->meter_t=-2000; S->home_dbm=-200; S->quiet=0; S->intx=1; S->dirty=1; }
   else if (S->settle){ S->settle--; }
   else if (S->nohop<=CFG.meter_gap){ if (S->mdue<255) S->mdue++; }  /* receiver still settling after a hop */
@@ -1025,6 +1408,9 @@ static const theme_t THEMES[]={
   { {249,240,224},{52,40,34},{255,250,240},                                 /* Paper */
     {{91,52,36},{57,75,80},{59,79,46},{122,41,48},{104,63,13}},
     {{119,62,40},{39,96,103},{65,92,37},{144,47,58},{128,73,7}} },
+  { {0,0,0},{255,230,206},{255,243,227},                                    /* LCARS */
+    {{0,0,0},{0,0,0},{0,0,0},{0,0,0},{0,0,0}},
+    {{215,161,215},{156,156,255},{255,160,119},{228,123,121},{255,178,71}} },
 #endif
 };
 #define TH_SIG 0x050206u
@@ -1112,7 +1498,151 @@ static u32 TRAW(u32 c){ return S->theme? (c&0xFFFFFFu)|0xFD000000u : c; }  /* fi
 typedef struct { s16 x0,y0,x1,y1; } rect_t;
 static void fill(u32 c,int x0,int y0,int x1,int y1){ if(x1<x0||y1<y0)return; GUI_SetColor(c); GUI_FillRect(x0,y0,x1,y1); }
 #ifdef TEMPEST_CUSTOM_THEME
+/* The fixed Tahoma build reserves more flash for the detailed layouts. */
+#ifdef TEMPEST_TAHOMA
+#define LCARS_DETAILED 1
+#else
+#define LCARS_DETAILED 0
+#endif
+#define LCARS_PEACH 0xFDFF8500u
+#define LCARS_LAVENDER 0xFDCE9AFFu
+#define LCARS_BLUE 0xFD8C9AFFu
+#define LCARS_AMBER 0xFDFF8500u
+#define LCARS_CORAL 0xFDD64D4Au
+#define LCARS_BLACK 0xFD000000u
+#define LCARS_GOLD 0xFDFFCA5Au
+#define LCARS_CREAM 0xFDFFF3D6u
+enum { LCARS_STRIP_HEIGHT=6, LCARS_INSET=20, LCARS_RAIL_RX=2,
+       LCARS_RAIL_TX=4, LCARS_RX_HALF_TICKS=16 };
+
+/* Blend just the geometry edges against the black canvas. Text keeps its
+   one-bit glyphs. Scanline coverage is from the approved 160x128 rail. */
+static u32 lcars_edge(u32 color,u32 coverage){
+  u32 value=LCARS_BLACK;
+  for (int shift=0;shift<24;shift+=8)
+    value|=((((color>>shift)&255u)*coverage+127)/255)<<shift;
+  return value;
+}
+
+static void lcars_rail(u32 color,int x,int top,int right,int bottom,int style){
+  static const u8 full_left[]={0,1,1,1,2,2,3,4,5,6,7,8,10,13,16,22};
+  static const u8 full_right[]={14,14,14,14,14,14,14,14,14,14,15,16,17};
+  static const u8 left_edges[]={
+    0,227,0,179,0,104,0,247,16,0,136,0,223,12,0,251,56,0,
+    251,84,0,247,84,0,227,56,0,159,16,0,191,56,0,247,167,60,0,
+    243,179,100,20,0,227,211,183,147,104,48,4,0
+  };
+  static const u8 right_edges[]={
+    0,0,0,0,0,0,0,8,0,68,0,187,0,144,0,167,24,0,247,155,80,28,0,251,136,0,247,0,251,136,0
+  };
+  if (!(S->tick&LCARS_RX_HALF_TICKS)){
+    if (style&LCARS_RAIL_RX) color=0xFDFFFFFFu;
+    if (style&LCARS_RAIL_TX) color=LCARS_CORAL;
+  }
+  if (top<=bottom-16) fill(color,x,top,x+14,bottom-16);
+  const u8 *left=left_edges,*end=right_edges;
+  for (int row=0;row<16;row++){
+    int y=bottom-15+row;
+    int l=x+full_left[row], r=row<13? x+full_right[row] : right-1-(row!=14);
+    if (y>=top) fill(color,l,y,r,y);
+    for (;*left;left++){
+      --l;
+      if (y>=top) fill(lcars_edge(color,*left),l,y,l,y);
+    }
+    ++left;
+    for (;*end;end++){
+      ++r;
+      if (y>=top) fill(lcars_edge(color,*end),r,y,r,y);
+    }
+    ++end;
+  }
+}
+
+static const u32 LCARS_BAND[]={LCARS_PEACH,LCARS_LAVENDER,LCARS_BLUE};
+static unsigned lcars_band(unsigned slot){
+  unsigned v=slot<VFOLIST[0]? VFOLIST[3+slot]&3u : slot;
+  return v<3? v : 0;
+}
+static void lcars_badge(u32 color,int x,int y,int w,const char *value);
+static char *utoa_(u32 v,char*p);
+static void lcars_top(void);
+static int lcars_home_chrome(void){ return LCARS_DETAILED && lcars_active() && S->scope_off; }
+static void lcars_block(u32 color,int x,int y,int right,int bottom);
+static u32 lcars_vfo_color(unsigned slot);
+
+static void lcars_menu_footer(const char *key);
+static void text(const char *s,int x0,int y0,int x1,int y1,int al);
+
+#if LCARS_DETAILED
+void lcars_main_menu(u32 *m){
+  FN(0x1530c,void(*)(u32*))(m);
+  if (!lcars_active()) return;
+  if (m[0]==0x1d){
+    u32 list=WM_GetDlgItem(m[1],0x888);
+    FN(0x47148,void(*)(u32,u32))(list,13);
+  }
+  if (m[0]==0x0f) lcars_menu_footer("Select");
+}
+
+/* LISTVIEW supplies live stock labels and scroll positions. Override only
+   its main-menu row artwork, leaving row heights and keyboard handling stock. */
+static int lcars_main_cells(const int *item){
+  int command=item[1], row=item[2], column=item[3], y=item[5];
+  if (row<0 || (command!=5 && command!=1))
+    return FN(0x46d9e,int(*)(const int*))(item);
+  int selected=row==S->lcars_menu_row;
+  if (command==5 && !column){
+    fill(LCARS_BLACK,0,y,159,item[7]);
+    if (selected){
+      lcars_block(LCARS_AMBER,7,y,153,y+11);
+      fill(LCARS_BLACK,13,y+5,15,y+7);
+    } else fill(LCARS_BAND[row%3],8,y+2,11,y+9);
+  }
+  if (command==1 && column==1 && item[9]){
+    const char *label=*(const char *const*)((const u8*)item[9]+0x1c);
+    if (label){
+      GUI_SetColor(selected? LCARS_BLACK : LCARS_CREAM);
+      GUI_SetFont(FONT10);
+      text(label,21,y+1,148,y+10,12);
+    }
+  }
+  return 0;
+}
+
+#endif
+
 #define STATUS_COLORS ((1u<<COLOR_STATUS_BG)|(1u<<COLOR_STATUS_FG)|(1u<<COLOR_BG))
+#define STOCK_LISTVIEW_PAINT FN(0x52b38,void(*)(u32,u8*,void*))
+void custom_listview_paint(u32 window,u8 *list,void *message){
+  if (!lcars_active()){
+    STOCK_LISTVIEW_PAINT(window,list,message);
+    return;
+  }
+  /* The stock painter uses color indices 1 and 2 for selected and
+     selected-with-focus. The locked list object owns both color arrays. */
+  static const u32 flat_effect[]={0,0x4fa87,0x4fa87,0x4fa87,0x4fa87};
+  u32 *effect=(u32*)(list+0x2c), saved_effect=*effect;
+  *effect=(u32)flat_effect;
+  u32 *paper=(u32*)(list+0x44), *ink=(u32*)(list+0x54);
+  u32 paper1=paper[1], paper2=paper[2], ink1=ink[1], ink2=ink[2];
+  paper[1]=paper[2]=LCARS_PEACH;
+  ink[1]=ink[2]=LCARS_BLACK;
+#if LCARS_DETAILED
+  u32 *owner=(u32*)(list+0x38), saved=*owner;
+  if (window && ((s16*)list)[1]==27 && saved==0x46d9f){
+    S->lcars_menu_row=(s16)FN(0x46d70,int(*)(u32))(window);
+    *owner=(u32)lcars_main_cells;
+  }
+#endif
+  STOCK_LISTVIEW_PAINT(window,list,message);
+#if LCARS_DETAILED
+  *owner=saved;
+#endif
+  *effect=saved_effect;
+  paper[1]=paper1; paper[2]=paper2;
+  ink[1]=ink1; ink[2]=ink2;
+}
+
 #define STOCK_STATUS_CB FN(0x1beaa,void(*)(void*))
 #define STOCK_BUTTON_PAINT FN(0x52a24,void(*)(u32,void*))
 #define STOCK_TEXT_PAINT FN(0x53e08,void(*)(u32))
@@ -1170,6 +1700,7 @@ void custom_status_cb(void *m){
     S->status_paint=1;
     fill(TRAW(th_map(C_BG,1)),0,0,159,15);
     STOCK_STATUS_CB(m);
+    if (LCARS_DETAILED && lcars_active() && S->hdlg) lcars_top();
     S->status_paint=saved;
     return;
   }
@@ -1184,9 +1715,26 @@ void custom_status_button(u32 h,void *m){
 void custom_status_text(u32 h){
   u8 saved=S->status_paint;
   u8 name_saved=S->vfo_name_paint;
-  if (status_child(h)) S->status_paint=1;
-  S->vfo_name_paint=S->layout==1 && S->hdlg && custom_active() &&
-                    h==WM_GetDlgItem(S->hdlg,0x823);
+  S->vfo_name_paint=0;
+  u8 *win=ALLOC_LockH(h);
+  if (win){
+    u32 parent=*(const u32*)(win+0x18);
+    u16 id=*(const u16*)(win+0x30);
+    ALLOC_UnlockH(&win);
+    if (parent && parent==S->status_window && custom_status_colors()) S->status_paint=1;
+    if (parent && parent==S->hdlg && custom_active()){
+      if (S->layout==1){
+        if (id==0x823) S->vfo_name_paint=1;
+        else if (lcars_home_chrome() && !custom_minimal()){
+          if (id==0x842) S->vfo_name_paint=3;
+          if (id==0x81e) S->vfo_name_paint=4;
+          if (id==0x81b) S->vfo_name_paint=5;
+        }
+      } else if ((id==0x823 || id==0x828 || id==0x82b) && lcars_active() && !custom_minimal()){
+        S->vfo_name_paint=2;
+      }
+    }
+  }
   STOCK_TEXT_PAINT(h);
   S->vfo_name_paint=name_saved;
   S->status_paint=saved;
@@ -1213,7 +1761,7 @@ static void name_ink(const char *line,const u8 *font,int *top,int *end){
     if (!range){ *top=0; *end=height; return; }
     const name_glyph_t *glyph=&range->glyphs[ch-range->first];
     const u8 *pixels=glyph->pixels;
-#ifdef TEMPEST_FONT_BANK
+#ifdef TEMPEST_FONT_PICKER
     pixels=custom_font_bitmap(pixels);
 #endif
     for (int y=0;y<height;y++){
@@ -1278,10 +1826,31 @@ static int draw_wrapped_name(const char *name,const rect_t *r,const u8 *font){
 }
 
 void custom_vfo_name_draw(const char *name,const rect_t *r,int align,int wrap,int rotation){
-  if (S->vfo_name_paint && name){
+  if (LCARS_DETAILED && S->vfo_name_paint>=3 && name && *name){
+    char zone[8]="Z";
+    int pill=S->vfo_name_paint-3;
+    if (!pill){
+      const u8 *radio=radio_ptr();
+      unsigned z=radio? *(const u16*)(radio+0xa2+6*lcars_band(0)) : 16;
+      if (z<16){ *utoa_(z+1,zone+1)=0; name=zone; }
+      else name="All";
+    }
+    if (pill==2) name=*name=='H'? "Hi" : *name=='L'? "Lo" : "Med";
+    lcars_badge(LCARS_BAND[(pill+1)%3],r->x0,r->y0,r->x1-r->x0+1,name);
+    return;
+  }
+  if (S->vfo_name_paint==2 && (S->scope_off || S->layout==3 || r->y1-r->y0<15)){
+    const void *font=GUI_SetFont(lcars_home_chrome()?
+      (S->layout==3? FONT16 : FONT_NAME20) : (const void*)0x6fd28u);
+    STOCK_TEXT_DRAW(name,r,S->scope_off? 12 : align,wrap,rotation);
+    GUI_SetFont(font);
+    return;
+  }
+  if (S->vfo_name_paint==1 && name){
     const u8 *font=GUI_SetFont(0);
     if (font && *(const u32*)font==0x402a5u && (font[24]==24 || font[24]==20) &&
         draw_wrapped_name(name,r,font)) return;
+    if (lcars_active() && S->scope_off) align=12;
   }
   STOCK_TEXT_DRAW(name,r,align,wrap,rotation);
 }
@@ -1348,6 +1917,18 @@ static void vfo_card(u32 bg){
 }
 
 __attribute__((minsize)) static void draw_meter(int w){
+#ifdef TEMPEST_CUSTOM_THEME
+  if (LCARS_DETAILED && lcars_active() && !S->hw_wf){
+    if (!S->scope_off && custom_meter_hidden()) return;
+    fill(LCARS_BLACK,0,0,159,LCARS_STRIP_HEIGHT-1);
+    fill(LCARS_LAVENDER,5,3,43,5);
+    fill(LCARS_BLUE,46,3,95,5);
+    fill(LCARS_AMBER,98,3,125,5);
+    fill(LCARS_CORAL,128,3,154,5);
+    if (S->status_window) WM_Invalidate(S->status_window);
+    return;
+  }
+#endif
   int bw = w-40;               /* bar width */
   int bx = 2, by0 = 1, by1 = 5;   /* bar y1-5, ticks y6, scale numbers y8-15 (1 px gap) */
   s32 d=S->meter_dbm, mt=S->meter_t;
@@ -1410,6 +1991,13 @@ __attribute__((minsize)) static void draw_scope(int y0,int y1,int ly){
   int tot=bw*n, x0=(w-tot)/2;
   int H=y1-y0+1, hgt=ly+9;
   fill(TBG(C_BG),0,y0,w-1,ly? ly+8 : y1);   /* D026: ly 0 = bars only, no label row (waterfall) */
+#ifdef TEMPEST_CUSTOM_THEME
+  if (mdc_enabled()){
+    GUI_SetFont(FONT8); GUI_SetTextMode(2); GUI_SetColor(C_FG);
+    text("MDC monitoring",0,y0,w-1,y1,14);
+    return;
+  }
+#endif
   s32 fl=CFG.floor_dbm, tp=CFG.top_dbm; if (tp<=fl) tp=fl+1;
   for (int i=0;i<n;i++){
     s32 d=S->dbm[i];
@@ -1437,6 +2025,74 @@ __attribute__((minsize)) static void draw_scope(int y0,int y1,int ly){
 static const u32 WF_PAL[3][8]={{0xFF000028u,0xFF001E8Cu,0xFF005ADCu,0xFF00BEE6u,0xFF78E678u,0xFFFAE600u,0xFFFF8C00u,0xFFFF1E00u},
   {0xFF000000u,0xFF000E3Cu,0xFF00286Eu,0xFF005F78u,0xFF37783Cu,0xFF8C7D00u,0xFF965000u,0xFF961400u},   /* D020 Dark */
   {0xFF080804u,0xFF1C220Eu,0xFF2E4616u,0xFF506E1Eu,0xFF829628u,0xFFBEAA32u,0xFFDC9628u,0xFFEBD78Cu}};  /* D020 Tactical: olive to amber */
+#ifdef TEMPEST_CUSTOM_THEME
+static void lcars_block(u32 color,int x,int y,int right,int bottom){
+  static const u8 steps[]={4,2,1,1};
+  static const u8 edges[4][3]={{239,160,16},{239,16},{160},{239}};
+  fill(color,x,y+4,right,bottom-4);
+  for (int row=0;row<4;row++){
+    int l=x+steps[row], r=right-steps[row], t=y+row, b=bottom-row;
+    GUI_SetColor(color);
+    GUI_FillRect(l,t,r,t);
+    GUI_FillRect(l,b,r,b);
+    for (int i=0;i<3 && edges[row][i];i++){
+      GUI_SetColor(lcars_edge(color,edges[row][i]));
+      GUI_FillRect(l-1-i,t,l-1-i,t);
+      GUI_FillRect(r+1+i,t,r+1+i,t);
+      GUI_FillRect(l-1-i,b,l-1-i,b);
+      GUI_FillRect(r+1+i,b,r+1+i,b);
+    }
+  }
+}
+
+static void lcars_badge(u32 color,int x,int y,int w,const char *value){
+  lcars_block(color,x,y,x+w-1,y+11);
+  GUI_SetColor(LCARS_BLACK);
+  GUI_SetFont(w>=55 || w<=39? FONT10 : FONT8); GUI_SetTextMode(2);
+  text(value,x+2,y+1,x+w-3,y+10,14);
+}
+
+static void lcars_menu_title(const char *title){
+  fill(LCARS_BLACK,0,0,159,23);
+  lcars_rail(LCARS_LAVENDER,5,6,55,22,0);
+  fill(LCARS_BLUE,57,20,91,22);
+  fill(LCARS_AMBER,94,20,134,22);
+  fill(LCARS_CORAL,137,20,154,22);
+  GUI_SetFont(FONT16);
+  if (FN(0x41e1e,int(*)(const char*))(title)>129) GUI_SetFont(FONT10);
+  GUI_SetColor(LCARS_AMBER); GUI_SetTextMode(2);
+  text(title,26,3,154,18,13);
+}
+
+static void lcars_menu_footer(const char *key){
+  fill(LCARS_BLACK,0,105,159,127);
+  lcars_badge(0xFDFF9A6Bu,5,112,87,key);
+  lcars_badge(LCARS_LAVENDER,94,112,61,"Exit");
+}
+
+static u32 lcars_vfo_color(unsigned slot){ return LCARS_BAND[lcars_band(slot)]; }
+
+static void lcars_top(void){
+  unsigned slot=S->hw_activity && S->rxslot<3? S->rxslot : SELSLOT<3? SELSLOT : 0;
+  char label[8]="VFO A";
+  label[4]+=(char)lcars_band(slot);
+  /* The antenna, signal bars and speaker occupy stock columns 1–33. */
+  lcars_badge(lcars_vfo_color(slot),36,4,39,label);
+  if (S->rx && !S->txon && !custom_meter_hidden() && !S->hw_activity){
+    u32 want=want_freq();
+    s32 t=want && S->home!=want? S->other_t : S->meter_t;
+    sname_t(t,label);
+    GUI_SetColor(LCARS_GOLD);
+    text(label,76,4,105,15,13);
+    int level=dbm_x(t/10,8);
+    for (int i=0;i<8;i++){
+      int x=107+i*3;
+      fill(i<level? LCARS_AMBER : 0xFD2D2031u,x,11-i/3,x+1,14);
+    }
+  }
+}
+#endif
+
 /* D034: "146.52000" (5 decimals, as the waterfall has shown since D009) */
 __attribute__((minsize,noinline)) static void fmt_f(u32 f,char *b){
   char *p=utoa_(f/1000000,b); *p++='.'; u32 k=f%1000000/10; for (u32 i=10000;i;i/=10) *p++=(char)('0'+k/i%10); *p=0;
@@ -1453,7 +2109,7 @@ __attribute__((minsize)) static void draw_wf(void){
   if (S->scope_center){ fmt_f(S->scope_center,b); GUI_SetColor(0xFF78E1FFu); text(b,1,1,52,9,0); }
   if (f){ fmt_f(f,b); GUI_SetColor(0xFFFFFFFFu); text(b,107,1,159,9,1); }
   { char t[16];
-    if (!S->txon && tone_label(t)){ int y=tone_warn(); fill(y? C_AMB : C_RX,53,0,106,9); GUI_SetColor(y? 0xFF000000u : 0xFFFFFFFFu); text(t,53,1,106,9,2); } }
+    if (!S->txon && tone_label(t)){ fill(C_RX,53,0,106,9); GUI_SetColor(0xFFFFFFFFu); text(t,53,1,106,9,2); } }
   draw_scope(10,25,0);
   for (int t=0;t<3;t++){ int mx=x0+S->mk*bw+1; fill(0xFFE00000u,mx-2+t,10+t,mx+2-t,10+t); }   /* D010: red marker triangle */
   fill(TBG(C_BG),0,26,x0-1,95); fill(TBG(C_BG),x0+bw*n,26,159,95);
@@ -1499,7 +2155,8 @@ static void paint_card_backdrop(void);
 void dlg_hook(wmmsg_t *m){
   DLG_MainCb(m);
 #ifdef TEMPEST_CUSTOM_THEME
-  if (m->MsgId==0x0f && S->hdlg==m->hWin && S->layout>=1 && S->layout<=3 && floating_cards())
+  if (m->MsgId==0x0f && S->hdlg==m->hWin && S->layout>=1 && S->layout<=3 &&
+      (floating_cards() || lcars_active()))
     paint_card_backdrop();
 #endif
   if (m->MsgId!=0x1d || !CFG.enable) return;     /* WM_INIT_DIALOG */
@@ -1508,8 +2165,12 @@ void dlg_hook(wmmsg_t *m){
   u32 ctx=*(volatile u32*)(MAINDLG+8);
   if (ctx){ u8 *radio=*(u8**)(ctx+4); if (radio && (radio[0xa]&0x40)) return; }
   S->layout=lay; S->hw_meter=0; S->hw_scope=0; S->hw_wf=0; S->hdlg=m->hWin; S->rxslot=0xff; S->hw_tag=0; S->tag_slot=0xff;
+  int meter_height=16;
+#ifdef TEMPEST_CUSTOM_THEME
+  if (lcars_home_chrome()) meter_height=LCARS_STRIP_HEIGHT;
+#endif
   if (lay==1){
-    S->hw_meter=WM_CreateChild(0,0,160,16,m->hWin,3,(void*)cb_win,0);  /* SHOW|HASTRANS */
+    S->hw_meter=WM_CreateChild(0,0,160,meter_height,m->hWin,3,(void*)cb_win,0);  /* SHOW|HASTRANS */
     S->hw_scope=WM_CreateChild(0,82,160,30,m->hWin,3,(void*)cb_win,0);
   } else if (lay==3 || (lay==2 && CFG.watch_view)){
     /* 2- and 3-VFO views: full meter on top (y0, same place as the single-VFO screen), panels re-laid out
@@ -1518,13 +2179,22 @@ void dlg_hook(wmmsg_t *m){
 #ifdef TEMPEST_CUSTOM_THEME
     if (custom_meter_hidden()) meter_flags=3;   /* TX can still paint over reclaimed space */
 #endif
-    S->hw_meter=WM_CreateChild(0,0,160,16,m->hWin,meter_flags,(void*)cb_win,0);
+    S->hw_meter=WM_CreateChild(0,0,160,meter_height,m->hWin,meter_flags,(void*)cb_win,0);
     if (!S->scope_off)                       /* D008/D011: scope off: cards fill the area, no scope window */
       S->hw_scope=WM_CreateChild(0,85,160,27,m->hWin,3,(void*)cb_win,0);
   }
   if (lay!=1) S->wf=0;                         /* D034: waterfall only in the single-VFO view */
   { u32 t=*(volatile u32*)0x1fff94a0;          /* D036: xTickCount; lower than at the last init = the radio restarted */
-    if (t<S->boot_t){ S->wf=0; S->mkhold=0; }  /* (RAM state survives a reset): power-on always starts with bars */
+    if (t<S->boot_t){
+      S->wf=0; S->mkhold=0;   /* RAM state survives a reset */
+#ifdef TEMPEST_DMR_CAPTURE
+      S->dmr_rx_filters=0;
+#endif
+#ifdef TEMPEST_CUSTOM_THEME
+      S->log_next=S->log_count=0;
+      S->mdc_syncs=S->mdc_frames=S->mdc_ids=S->mdc_setup=0;
+#endif
+    }
     S->boot_t=t; }
   if (S->hw_meter) wf_show();                  /* D009: waterfall page if it was on */
 #ifdef TEMPEST_CUSTOM_THEME
@@ -1549,26 +2219,15 @@ void popup_hook(u32 a0,u32 a1,u32 a2,u32 a3,u32 a4){
 #define WM_DeleteWin FN(0x4a15c,void(*)(u32))     /* deferred delete, as GUI_EndDialog uses it */
 #ifdef TEMPEST_CUSTOM_THEME
 static int activity_wanted(void){
-  return custom_active() && (S->custom_display&DISPLAY_TAKEOVER) && S->hdlg && (S->rx || S->txon);
+  return custom_active() && (S->custom_display&DISPLAY_TAKEOVER) && S->hdlg &&
+         (S->rx || S->txon) && (!lcars_active() || S->layout==1 || (LCARS_DETAILED && !S->txon));
 }
-static const char *activity_tone(const u8 *record,int tx,char *label){
-  /* Match the stock radio setup. Reverse swaps RX and TX fields.
-     Talk Around transmits with the RX field and leaves reception alone. */
-  int tx_field=tx? !(record[0x1e]&0x18) : (record[0x1e]&0x08)!=0;
-  const u8 *tone=record+(tx_field? 0x1b : 0x18);
-  u8 kind=tone[0]>>6;
-  u16 value=((tone[0]&0xf)<<8)|tone[1];
-  if (kind==1){
-    if (value<50) value=CTCSS_TAB[value];
-    label[0]='P'; label[1]='L'; label[2]=' ';
-    char *p=utoa_(value/10,label+3);
-    *p++='.'; *p++='0'+value%10; *p=0;
-  } else if (kind){
-    label[0]='D'; label[1]='P'; label[2]='L'; label[3]=' ';
-    label[4]='0'+((value>>6)&7); label[5]='0'+((value>>3)&7); label[6]='0'+(value&7);
-    label[7]=kind==2? 'N' : 'I'; label[8]=0;
-  } else return "No tone";
-  return label;
+static int configured_tone(const u8 *record,int tx,char *label){
+  if (!record) return 0;
+  const u8 *tone=channel_tone(record,tx);
+  u32 kind=tone[0]>>6, value=((tone[0]&0xf)<<8)|tone[1];
+  if (kind==1 && value<50) value=CTCSS_TAB[value];
+  return format_tone(label,kind,value);
 }
 
 static void activity_cb(wmmsg_t *m){
@@ -1590,11 +2249,61 @@ static void activity_cb(wmmsg_t *m){
         while (n<12 && name[n]>=32 && name[n]<127){ channel[n]=name[n]; n++; }
       }
       channel[n]=0;
+      const char *name=n? channel : band;
+      const u8 *record=*(const u8* const*)(r+0x144);
+      if (LCARS_DETAILED && lcars_active()){
+        char tone[12], label[12];
+        u32 accent=LCARS_BAND[v];
+        fill(LCARS_BLACK,0,0,159,111);
+        lcars_rail(accent,5,10,153,104,tx? LCARS_RAIL_TX : LCARS_RAIL_RX);
+        lcars_badge(tx? LCARS_CORAL : LCARS_AMBER,26,11,30,tx? "TX" : "RX");
+        if (configured_tone(record,tx,tone) || (!tx && tone_label(tone)))
+          lcars_badge(tx? LCARS_BLUE : LCARS_LAVENDER,99,11,55,tone);
+        const rect_t headline={24,29,153,53};
+        GUI_SetFont(FONT_NAME20); GUI_SetColor(LCARS_CREAM);
+        if (!draw_wrapped_name(name,&headline,GUI_SetFont(0))) text(name,24,29,153,53,12);
+        u32 freq=tx? rd32(r+40*v+(record && (record[0x1e]&0x18)? 0xd5 : 0xd9)) : S->home;
+        fmt_f(freq,label);
+        for (char *end=label;*end;end++) if (!end[1]) *end=0;
+        GUI_SetFont((const void*)0x6fd28u); GUI_SetColor(LCARS_GOLD);
+        text(label,26,56,103,69,12);
+        if (tx){
+          static const char *const levels[]={"Low","Mid","High"};
+          unsigned power=tx_pw();
+          GUI_SetFont(FONT8); GUI_SetColor(LCARS_CORAL);
+          text("TX POWER",103,57,152,69,13);
+          for (unsigned i=0;i<3;i++){
+            int x=26+44*i, width=i==0? 39 : 40;
+            lcars_badge(i==power? LCARS_CORAL : LCARS_BAND[(i+1)%3],x,79,width,levels[i]);
+            fill(i==power? LCARS_CORAL : 0xFD7B759Cu,x+9,94,x+29,95);
+          }
+        } else {
+          s32 t=want_freq() && S->home!=want_freq()? S->other_t : S->meter_t;
+          if (!custom_meter_hidden()){
+            sname_t(t,label);
+            GUI_SetFont(FONT10);
+            text(label,116,56,152,69,13);
+          }
+          if (mdc_label(label)){
+            GUI_SetFont(FONT8);
+            text(label,26,71,102,79,12);
+          }
+          if (custom_meter_hidden()) return;
+          int level=dbm_x(t/10,12);
+          for (int i=0;i<12;i++){
+            int x=26+i*10, height=i<8? 5+i : 13;
+            fill(i<level? LCARS_AMBER : i==level? LCARS_GOLD : 0xFD2D2031u,x,89-height,x+6,88);
+          }
+          GUI_SetColor(LCARS_CREAM); GUI_SetFont(FONT8);
+          text("S1",26,92,40,100,12); text("S5",59,92,74,100,12);
+          text("S9",92,92,108,100,12); text("+20",130,92,153,100,12);
+        }
+        return;
+      }
       u32 bg=tx? 0xFFC80000u : color_choice(COLOR_RX_BG,C_RX);
       u32 fg=tx? C_BG : color_choice(COLOR_RX_FG,C_BG);
       fill(bg>>24==0xFD? bg : TBG(bg),0,0,159,111);
       GUI_SetTextMode(2); GUI_SetColor(fg);
-      const char *name=n? channel : band;
       const rect_t name_box={4,6,155,67};
       GUI_SetFont(FONT_NAME24);
       if (!draw_wrapped_name(name,&name_box,GUI_SetFont(0)))
@@ -1606,14 +2315,16 @@ static void activity_cb(wmmsg_t *m){
         text(power==0? "LOW POWER" : power==1? "MID POWER" : power==2? "HIGH POWER" : "",
              4,72,155,85,14);
       } else if (S->home){
-        char freq[12]; fmt_f(S->home,freq);
-        text(freq,4,72,155,85,14);
+        char freq[12], id[9]; fmt_f(S->home,freq);
+        if (mdc_label(id)){
+          text(freq,4,72,77,85,14);
+          text(id,80,72,155,85,14);
+        } else text(freq,4,72,155,85,14);
       }
-      const u8 *record=*(const u8* const*)(r+0x144);
-      if (record){
-        char label[12];
+      char label[12];
+      if (tx? configured_tone(record,1,label) : tone_label(label)){
         GUI_SetFont(FONT16);
-        text(activity_tone(record,tx,label),4,88,155,105,14);
+        text(label,4,88,155,105,14);
       }
       return;
     }
@@ -1737,8 +2448,9 @@ __attribute__((minsize)) static u8 rx_slot(u8 *col){
   *col=1;
   if (S->layout<2){
 #ifdef TEMPEST_CUSTOM_THEME
+    if (S->txon && lcars_active()){ *col=2; return 0; }
     if (S->layout==1 && S->rx && !S->txon && custom_active() &&
-        (active_palette_overrides()&((1u<<COLOR_RX_BG)|(1u<<COLOR_RX_FG)))) return 0;
+        (lcars_active() || (active_palette_overrides()&((1u<<COLOR_RX_BG)|(1u<<COLOR_RX_FG))))) return 0;
 #endif
     return 0xff;
   }
@@ -1758,7 +2470,26 @@ __attribute__((minsize)) static u8 rx_slot(u8 *col){
 __attribute__((minsize)) static void rx_panels(int force){
   u8 col; u8 want=rx_slot(&col);
   if (want==0xff) col=0;
-  if (!force && want==S->rxslot && col==S->hlcol) return;
+#ifdef TEMPEST_CUSTOM_THEME
+  if (lcars_active() && S->hdlg && S->scope_off && S->lcars_selected!=SELSLOT){
+    u32 old=WM_GetDlgItem(S->hdlg,0x85b+S->lcars_selected);
+    u32 selected=WM_GetDlgItem(S->hdlg,0x85b+SELSLOT);
+    if (old) WM_Invalidate(old);
+    if (selected) WM_Invalidate(selected);
+    S->lcars_selected=SELSLOT;
+    S->dirty=1;
+  }
+#endif
+  if (!force && want==S->rxslot && col==S->hlcol){
+#ifdef TEMPEST_CUSTOM_THEME
+    if (col && !(S->tick&(LCARS_RX_HALF_TICKS-1)) && S->hdlg &&
+        !S->hw_activity && !S->hw_wf && lcars_active()){
+      u32 card=WM_GetDlgItem(S->hdlg,0x85b+want);
+      if (card) WM_Invalidate(card);
+    }
+#endif
+    return;
+  }
   if (S->rxslot!=0xff && S->rxslot!=want) panel_paint(S->rxslot,0);
   if (want!=0xff) panel_paint(want,col);
   S->rxslot=want; S->hlcol=col;
@@ -1889,12 +2620,42 @@ __attribute__((minsize)) static const u8 *sk_hide_tpl(const u8 *tpl,int n){
    cells) and LISTBOX that touches the left or right screen edge is made 1 px wider past that edge, so its
    1-px frame side falls off screen; the top and bottom lines stay (card joins, list/soft-key line). */
 #define LB_CREATE 0x46a81u
+#define BS_TPL 0x2001BA00u   /* RAM copy of the dialog template (4 x 28 bytes) */
 #ifdef TEMPEST_CUSTOM_THEME
 enum { VFO_CARD_MARGIN=5, VFO_CARD_GAP=3, VFO_CARD_SHADOW=2, VFO_CARD_PAD_Y=1,
        VFO_CARD_WIDTH=160-2*VFO_CARD_MARGIN-VFO_CARD_SHADOW };
+static void lcars_home_layout(int count){
+  /* LCD y coordinates translated to the main client's origin at y=16. */
+  static const u8 top[3][3]={{11,0,0},{11,57,0},{10,43,76}};
+  static const u8 last[3][3]={{104,0,0},{52,104,0},{38,71,104}};
+  static const u8 single[12][4]={
+    {160,0,1,1},{26,70,105,20},{26,12,24,13},{53,12,39,13},{26,29,128,41},
+    {94,12,10,10},{105,12,10,10},{116,12,10,10},{160,0,1,1},
+    {128,12,26,13},{160,0,1,1},{160,0,1,1}
+  };
+  for (int slot=0;slot<count;slot++){
+    s16 *card=(s16*)(SKRAM+(2+13*slot)*28+10);
+    int y=top[count-1][slot], bottom=last[count-1][slot];
+    card[0]=5; card[1]=y; card[2]=149; card[3]=bottom-y+1;
+    for (int k=1;k<13;k++){
+      s16 *r=card+14*k;
+      if (count==1){
+        for (int j=0;j<4;j++) r[j]=single[k-1][j];
+        continue;
+      }
+      int detail=count==3? 14 : 22;
+      r[0]=160; r[1]=y; r[2]=1; r[3]=1;
+      if (k==2){ r[0]=25; r[1]=y+detail; r[2]=57; r[3]=11; }
+      if (k==5){ r[0]=24; r[1]=y; r[2]=111; r[3]=detail; }
+      if (k==4){ r[0]=82; r[1]=y+detail; r[2]=20; r[3]=11; }
+      if (k==10){ r[0]=142; r[1]=y+1; r[2]=12; r[3]=12; }
+    }
+  }
+  for (int k=2+13*count;k<5+13*count;k++) ((s16*)(SKRAM+k*28+10))[1]=200;
+}
 static const u8 *custom_vfo_cards(const u8 *tpl,int n){
-  int compact=custom_meter_hidden(), minimal=custom_minimal(), cards=floating_cards();
-  if ((n!=18 && n!=31 && n!=44) || (!compact && !minimal && !cards && (n!=18 || !custom_active()))) return tpl;
+  int compact=custom_meter_hidden(), minimal=custom_minimal(), cards=floating_cards(), lcars=lcars_active();
+  if ((n!=18 && n!=31 && n!=44) || (!compact && !minimal && !cards && !lcars && (n!=18 || !custom_active()))) return tpl;
   int count=(n-5)/13;
   if (count==2 && !CFG.watch_view) compact=0;
   const s16 *root=(const s16*)(tpl+10);
@@ -1903,7 +2664,11 @@ static const u8 *custom_vfo_cards(const u8 *tpl,int n){
   for (int c=0;c<count;c++)
     if (*(const u16*)(tpl+(2+13*c)*28+8)!=0x85b+c) return tpl;
   if (tpl!=SKRAM) for (int i=0;i<n*28;i++) SKRAM[i]=tpl[i];
-  if (cards) *(s16*)(SKRAM+28+10)=160;   /* replace the stock full-screen HEADER with the parent canvas */
+  if (cards || lcars) *(s16*)(SKRAM+28+10)=160;   /* use the parent canvas in place of the stock frame */
+  if (lcars_home_chrome()){
+    if (!minimal){ lcars_home_layout(count); return SKRAM; }
+    compact=0;   /* the LCARS divider keeps its own strip even with the S-meter off */
+  }
   for (int c=0;c<count;c++){
     s16 *card=(s16*)(SKRAM+(2+13*c)*28+10);
     int top=card[1], shift=compact? 16*(count-c)/count : 0;
@@ -1929,10 +2694,10 @@ static const u8 *custom_vfo_cards(const u8 *tpl,int n){
         int next_top=card[13*14+1]-(compact? 16*(count-c-1)/count : 0);
         if (card[1]+card[3]>next_top) card[3]=(s16)(next_top-card[1]);
       }
-      int inset=c==0? VFO_CARD_MARGIN : 0;
+      int inset=c==0? (lcars? 1 : VFO_CARD_MARGIN) : 0;
       card[0]=VFO_CARD_MARGIN; card[2]=VFO_CARD_WIDTH;
       card[1]+=(s16)inset;
-      card[3]-=(s16)(inset+VFO_CARD_GAP+VFO_CARD_SHADOW);
+      card[3]-=(s16)(inset+(lcars && count==3? 1 : VFO_CARD_GAP)+(lcars? 0 : VFO_CARD_SHADOW));
       const int right=VFO_CARD_MARGIN+VFO_CARD_WIDTH-2;
       for (int k=1;k<13;k++){
         s16 *r=card+14*k;
@@ -1958,6 +2723,36 @@ static const u8 *custom_vfo_cards(const u8 *tpl,int n){
         if (bottom>top){ name[1]=(s16)top; name[3]=(s16)(bottom-top); }
       }
     }
+    if (lcars){
+      if (count==3 && !minimal){
+        /* The compact stock layout overlaps the name and the metadata row. */
+        s16 *name=card+14*5;
+        name[1]=(s16)(card[1]+8);
+        if (name[3]>card[3]-10) name[3]=(s16)(card[3]-10);
+      }
+      /* Reserve the rail and its bottom rule without shrinking short labels. */
+      int left=card[0]+LCARS_INSET, right=card[0]+card[2]-2;
+      for (int k=1;k<13;k++){
+        s16 *r=card+14*k;
+        if (r[0]>=right){ r[0]=160; continue; }
+        if (r[0]<left) r[0]=(s16)left;
+        if (r[0]+r[2]>right) r[2]=(s16)(right-r[0]);
+        int bottom=card[1]+card[3]-r[3]-(cards? 2 : 3);
+        if (r[1]>bottom && bottom>=card[1]) r[1]=(s16)bottom;
+      }
+      if (!minimal){
+        s16 *freq=card+14*2, *channel=card+14*4, *name=card+14*5;
+        channel[0]=(s16)left;
+        channel[2]=(s16)(card[14*6]-channel[0]-2);
+        int freq_right=card[14*11]-3;
+        if (freq[0]+freq[2]>freq_right) freq[2]=(s16)(freq_right-freq[0]);
+        if (count==3) name[2]=(s16)(freq[0]-name[0]-3);
+        if (count==2 && name[1]+name[3]+2>freq[1])
+          name[3]=(s16)(freq[1]-name[1]-2);
+      }
+      card[14*3]=card[14*11]=160;
+      if (count==1) card[14*8]=card[14*12]=160;
+    }
     if (cards){
       /* Grow the background around the laid-out widgets so compact cards
          keep the same text and tag heights. The shadow fits in the gap. */
@@ -1973,6 +2768,32 @@ __attribute__((minsize)) const u8 *sk_tpl(const u8 *tpl,int n){
   if (n<2 || n>44) return tpl;
   const u8 *t=sk_hide_tpl(tpl,n);
 #ifdef TEMPEST_CUSTOM_THEME
+  /* Stock menus use the same title widget on both full and short
+     dialogs. Some lists have no soft-key widget in their own template. */
+  if (LCARS_DETAILED && lcars_active() && !((const s16*)(t+10))[1] &&
+      *(const u32*)(t+28)==HDR_CREATE && *(const u16*)(t+36)==0x85a){
+    if (t!=SKRAM) for (int i=0;i<n*28;i++) SKRAM[i]=t[i];
+    s16 *title=(s16*)(SKRAM+28+10);
+    title[3]=24;
+    if (n>2){
+      s16 *list=title+14;
+      u32 kind=*(const u32*)(t+56);
+      if ((u32)tpl==0x59c58u || ((u32)tpl==BS_TPL && S->pg_which==2)){
+        list[14]=160;
+        list[0]=0; list[1]=27; list[2]=160; list[3]=78;
+      } else if (kind==LB_CREATE || kind==0x47687u){
+        int top=kind==LB_CREATE? 27 : 24;
+        if (list[1]<top){ list[3]-=top-list[1]; list[1]=top; }
+      } else if (list[1]>=16 && list[1]<24){
+        int extra=24-list[1];
+        for (int i=2;i<n;i++){
+          s16 *r=title+14*(i-1);
+          if (r[1]>=16 && r[1]<94) r[1]+=(s16)extra;
+        }
+      }
+    }
+    return SKRAM;
+  }
   t=custom_vfo_cards(t,n);
 #endif
   if (((const s16*)(t+10))[0]!=0 || ((const s16*)(t+10))[2]!=160) return t;   /* full-width frames only */
@@ -2028,12 +2849,28 @@ __attribute__((minsize)) static void main_rebuild(void){
 static void tag_cb(wmmsg_t *m);
 /* D031: two tags share this code: k=0 tone (x92..145, panel top row), k=1 narrow/wide
    (1/2 VFOs: freq row x110..145 left of the stock W/N letter; 3 VFOs: top row x58..89, left of the tone tag) */
+#ifdef TEMPEST_CUSTOM_THEME
+static int tag_text(int k,char *b){
+  if (k) return bw_label(b);
+  if (mdc_label(b)) return 1;
+  if (S->rx && lcars_home_chrome()){
+    const u8 *r=radio_ptr();
+    if (r && configured_tone(*(const u8 *const*)(r+0x144),0,b)) return 1;
+  }
+  return tone_label(b);
+}
+static int tag_warn(int k){ return k && bw_warn(); }
+#else
 static int tag_text(int k,char *b){ return k? bw_label(b) : tone_label(b); }
+#define tag_warn(k) ((k) && bw_warn())
+#endif
 static u8 str_sig(const char *b,int x){ u32 h=7u+(u32)x; while (*b) h=h*31u+(u8)*b++; return (u8)(h^(h>>8)^(h>>16))|1; }
 static void tag_drop(int k){ u32 *hw= k? &S->hw_bw : &S->hw_tag; if (*hw){ u32 h=*hw; *hw=0; WM_DeleteWin2(h); } if (k) S->bw_slot=0xff; else S->tag_slot=0xff; }
 static int win_rect(u32 h,s16 *r){ u8 *p=ALLOC_LockH(h); if (!p) return 0; for (int i=0;i<4;i++) r[i]=((s16*)p)[i]; ALLOC_UnlockH(&p); return 1; }
 #ifdef TEMPEST_CUSTOM_THEME
-static u32 card_canvas(void){ return th_map(color_choice(COLOR_MENU_BG,C_BAR),1); }
+static u32 card_canvas(void){
+  return lcars_active()? th_map(C_BG,1) : th_map(color_choice(COLOR_MENU_BG,C_BAR),1);
+}
 static u32 card_shadow(u32 canvas){ return mix(canvas,lum(canvas)<240? 0xFF646474u : C_FG); }
 /* Floating card colors are already mapped to the active palette. */
 static u32 card_rgb(u32 color){ return (color&0xffffffu)|0xfd000000u; }
@@ -2071,6 +2908,7 @@ static void paint_card_corners(int right,int bottom){
 static void paint_card_backdrop(void){
   u32 canvas=card_canvas();
   fill(card_rgb(canvas),0,0,159,111);
+  if (lcars_active()) return;
   s16 root[4], card[4];
   if (!win_rect(S->hdlg,root)) return;
   u32 shadow=card_shadow(canvas), soft=card_rgb(mix(canvas,shadow));
@@ -2084,40 +2922,77 @@ static void paint_card_backdrop(void){
   }
 }
 void custom_card_paint(u32 h,void (*stock_paint)(u32)){
-  if (S->hdlg && floating_cards()){
-    for (u8 slot=0;slot<S->layout && slot<3;slot++){
-      if (h!=WM_GetDlgItem(S->hdlg,0x85b+slot)) continue;
-      u8 *card=ALLOC_LockH(h);
-      if (!card) break;
-      const s16 *r=(const s16*)card;
-      int right=r[2]-r[0], bottom=r[3]-r[1];
-      u32 paper=*(const u32*)(card+0x38);
-      ALLOC_UnlockH(&card);
-      if (right+1!=VFO_CARD_WIDTH || bottom<2*CARD_CORNER_ROWS) break;
-      /* Tactical uses a flat fill. Other palettes keep the stock bevel. */
-      if (theme_palette()==2) fill(paper>>24==0xfd? paper : TBG(paper),0,0,right,bottom);
-      else stock_paint(h);
-
-      /* The HEADER is opaque. Restore the backdrop in the clipped corners. */
-      paint_card_corners(right,bottom);
+  int lcars=lcars_active();
+  if (!lcars && !floating_cards()){ stock_paint(h); return; }
+  u8 *win=ALLOC_LockH(h);
+  if (!win){ stock_paint(h); return; }
+  const s16 *r=(const s16*)win;
+  int right=r[2]-r[0], bottom=r[3]-r[1];
+  unsigned id=*(const u16*)(win+0x30), slot=id-0x85bu;
+  u32 parent=*(const u32*)(win+0x18), paper=*(const u32*)(win+0x38);
+  u32 items=LCARS_DETAILED && lcars && id==0x85a && r[1]==0 && bottom==23? *(u32*)(win+0x4c) : 0;
+  ALLOC_UnlockH(&win);
+  if (items){
+    u8 *item=FN(0x40922,u8*(*)(u32,u32))(items,0);
+    if (item){
+      lcars_menu_title((const char*)item+12);
+      ALLOC_UnlockH(&item);
       return;
     }
   }
-  stock_paint(h);
+  if (!parent || parent!=S->hdlg || slot>=3 || slot>=S->layout || bottom<2*CARD_CORNER_ROWS){
+    stock_paint(h);
+    return;
+  }
+  if (lcars){
+    u32 color=lcars_vfo_color(slot);
+    int style=slot==S->rxslot? S->hlcol*2 : 0;
+    fill(paper>>24==0xfd? paper : TBG(paper),0,0,right,bottom);
+    lcars_rail(color,0,0,right,bottom,style);
+    if (LCARS_DETAILED && S->scope_off){
+      char band[2]={(char)('A'+lcars_band(slot)),0};
+      GUI_SetFont(FONT8); GUI_SetColor(LCARS_BLACK); GUI_SetTextMode(2);
+      text(band,3,3,11,12,14);
+      if (S->layout>1){
+        int y=S->layout==2? 23 : 13;
+        if (style) lcars_badge(style==LCARS_RAIL_TX? LCARS_CORAL : LCARS_AMBER,
+                               126,y,23,style==LCARS_RAIL_TX? "TX" : "RX");
+        else if (slot==SELSLOT) lcars_badge(color,97,y,52,"SELECTED");
+      }
+    }
+    return;
+  }
+  if (right+1!=VFO_CARD_WIDTH){ stock_paint(h); return; }
+  /* Tactical uses a flat fill. Other palettes keep the stock bevel. */
+  if (theme_palette()==2) fill(paper>>24==0xfd? paper : TBG(paper),0,0,right,bottom);
+  else stock_paint(h);
+  paint_card_corners(right,bottom);
 }
 #endif
 static void tag_one(int k,u8 slot){
   u32 *hw= k? &S->hw_bw : &S->hw_tag; u8 *ts= k? &S->bw_slot : &S->tag_slot; u8 *sg= k? &S->bw_sig : &S->tag_sig; u8 *pd= k? &S->bw_pad : &S->tag_pad;
-  char b[16]; u8 sig= tag_text(k,b)? str_sig(b, k? bw_warn() : tone_warn()) : 0;
+  char b[16]; u8 sig= tag_text(k,b)? str_sig(b,tag_warn(k)) : 0;
   if (!sig) slot=0xff;
   if (slot==0xff){ if (*hw) tag_drop(k); *sg=0; return; }
   if (!*hw || *ts!=slot){
     tag_drop(k);
     int wid= (k && S->layout<3)? (int)PANEL_IDS[5*3+slot] : 0x81b+slot;
+#ifdef TEMPEST_CUSTOM_THEME
+    int lcars=!k && lcars_home_chrome();
+    if (lcars) wid=0x85b+slot;
+#endif
     u32 hwid=WM_GetDlgItem(S->hdlg,wid); s16 rw[4], rd[4];
     if (!hwid || !win_rect(hwid,rw) || !win_rect(S->hdlg,rd)) return;
     int y=rw[1]-rd[1], h=rw[3]-rw[1]+1; if (h>16){ y+=h-16; h=16; } if (h<8||y<0) return;
     int x=92, w=54;
+#ifdef TEMPEST_CUSTOM_THEME
+    if (lcars){
+      y=rw[1]-rd[1]+(S->layout==1? 1 : S->layout==2? 23 : 13);
+      x=S->layout==1? 99 : 82;
+      w=S->layout==1? 55 : 49;
+      h=12;
+    }
+#endif
     if (k){ if (S->layout>=3) x= CFG.bw_diag? 46:58; else x= CFG.bw_diag? 98:110; w=(S->layout>=3? 90:146)-x; }
     *hw=WM_CreateChild(x,y,w,h,S->hdlg,3,(void*)tag_cb,0);       /* SHOW|HASTRANS: only the box is drawn */
     *ts=slot; *sg=sig; return;
@@ -2132,11 +3007,15 @@ void tag_update(void){
   if (custom_minimal() || activity_wanted()) slot=0xff;
 #endif
   if (!S->hdlg || !S->hw_meter || S->hw_wf || S->txon) slot=0xff;      /* not on the waterfall page or while transmitting */
+#ifdef TEMPEST_CUSTOM_THEME
+  tag_one(0, (CFG.tone_decode || mdc_visible())? slot : 0xff);
+#else
   tag_one(0, CFG.tone_decode? slot : 0xff);
+#endif
   tag_one(1, CFG.bw_detect? slot : 0xff);
   if (S->hw_wf){                                                     /* D031: the waterfall info line shows them instead (W1) */
     char b[16]; u8 w=0;
-    if (!S->txon){ if (tone_short(b)) w=str_sig(b,tone_warn()); if (bw_label(b)) w=(u8)(w*13u+str_sig(b,bw_warn())); }
+    if (!S->txon){ if (tone_label(b)) w=str_sig(b,0); if (bw_label(b)) w=(u8)(w*13u+str_sig(b,bw_warn())); }
     if (w!=S->wf_sig){ S->wf_sig=w; S->wfnew=1; }                    /* repainted on the next redraw tick */
   }
 }
@@ -2146,9 +3025,16 @@ static void tag_cb(wmmsg_t *m){
     char b[16]; if (!tag_text(k,b)) return;
     s16 r[4]; if (!win_rect(m->hWin,r)) return;
     int h=r[3]-r[1], w=r[2]-r[0];
+#ifdef TEMPEST_CUSTOM_THEME
+    if (!k && lcars_home_chrome()){
+      fill(LCARS_BLACK,0,0,w,h);
+      lcars_badge(LCARS_LAVENDER,0,0,w+1,b);
+      return;
+    }
+#endif
     int green = S->layout>=2 && S->rxslot==(k? S->bw_slot : S->tag_slot) && S->hlcol==1;   /* panel already green: white tag */
     u32 bg= green? 0xFFFFFFFFu : C_RX, fg= green? C_RX : 0xFFFFFFFFu;
-    if (k? bw_warn() : tone_warn()){ bg=C_AMB; fg=0xFF000000u; }     /* signal is not what the channel is set to (D038: tone too) */
+    if (tag_warn(k)){ bg=C_AMB; fg=0xFF000000u; }     /* signal is not what the channel is set to (D038: tone too) */
     fill(bg,0,0,w,h);
     GUI_SetFont((S->layout==3 || (k && CFG.bw_diag))? FONT8 : FONT10); GUI_SetTextMode(2); GUI_SetColor(fg);
     text(b,0,0,w,h,2|12);                                    /* centred both ways */
@@ -2159,7 +3045,7 @@ static void tag_cb(wmmsg_t *m){
 }
 #define FONT_SK ((const void*)0x69558)
 #define BS_N 6
-#define BS_TPL 0x2001BA00u   /* RAM copy of the dialog template (4 x 28 bytes) */
+
 static const char *const BS_TXT[BS_N]={"Off","+/- 90 kHz","+/- 112.5 kHz","+/- 180 kHz","+/- 225 kHz","+/- 450 kHz"};
 static const char *const BS_STEP[BS_N]={"","5 kHz","6.25 kHz","10 kHz","12.5 kHz","25 kHz"};
 static const u8 BS_CODE[BS_N]={0,1,0,2,3,4};   /* list row -> span code (row 0 = scope off) */
@@ -2171,16 +3057,16 @@ static u8 bs_current(void){
 static const char *const PP_TXT[2]={"Off","On"};
 static const char *const TH_TXT[]={"Stock","Dark","Tactical"
 #ifdef TEMPEST_CUSTOM_THEME
-  ,"User"
+  ,"LCARS","User",LOGGING_TITLE
 #endif
 };
 #ifdef TEMPEST_CUSTOM_THEME
-static const char *const CUSTOMIZED_THEMES[]={"Stock (Customized)","Dark (Customized)","Tactical (Customized)"};
-static const char *const PROFILE_TITLES[]={"Customize Stock","Customize Dark","Customize Tactical"};
+static const char *const CUSTOMIZED_THEMES[]={"Stock (Customized)","Dark (Customized)","Tactical (Customized)","LCARS (Customized)"};
+static const char *const PROFILE_TITLES[]={"Customize Stock","Customize Dark","Customize Tactical","Customize LCARS"};
 static int palette_first_color(void){ return S->theme==CUSTOM_THEME? PALETTE_FIRST_COLOR : 0; }
 #define PALETTE_NAMES(entry) \
   entry("Preset: ","Stock") entry("Preset: ","Dark") entry("Preset: ","Tactical") \
-  entry("","Solarized Light") entry("","One Dark") entry("","Dracula") entry("","Paper")
+  entry("","Solarized Light") entry("","One Dark") entry("","Dracula") entry("","Paper") entry("","LCARS")
 #define PALETTE_ENTRY(prefix,name) prefix name,
 static const char *const CUSTOM_PALETTES[CUSTOM_PALETTE_COUNT]={PALETTE_NAMES(PALETTE_ENTRY)};
 #undef PALETTE_ENTRY
@@ -2207,7 +3093,7 @@ static u32 role_default(int role){
 }
 static const char *custom_option_text(int row){
   switch (row){
-  case 0: return S->theme<CUSTOM_THEME? PALETTE_SETTING_LABELS[S->theme] :
+  case 0: return S->theme<CUSTOM_THEME? PALETTE_SETTING_LABELS[theme_palette()] :
                  S->palette_is_user? "Palette (User)" : PALETTE_SETTING_LABELS[custom_preset()];
   case 1: return S->custom_options&CUSTOM_HIDE_METER? "S-meter: Off" : "S-meter: On";
   case 2: return S->custom_options&CUSTOM_DIM_BLINK? "Scan LED: Dim blink" : "Scan LED: Stock";
@@ -2217,15 +3103,16 @@ static const char *custom_option_text(int row){
   case USER_TAKEOVER_ROW: return (S->custom_display&DISPLAY_TAKEOVER)? "RX/TX screen: On" : "RX/TX screen: Off";
   case USER_SOFTKEY_ROW: return (S->custom_display&DISPLAY_SOFTKEYS)? "Main soft keys: Show" : "Main soft keys: Hide";
   case USER_CARDS_ROW: return floating_cards()? "VFO cards: Floating" : "VFO cards: Stock";
+  case USER_MDC_ROW: return (S->custom_display&DISPLAY_MDC_MUTE)? "MDC Mute: On" : "MDC Mute: Off";
   case PROFILE_RESET_ROW: return PROFILE_RESET_TITLE;
-#ifdef TEMPEST_FONT_BANK
+#ifdef TEMPEST_FONT_PICKER
 #ifdef TEMPEST_NATIVE_DIGITS
   case 6: return S->custom_options&CUSTOM_STOCK_FONT? "Font: Stock" :
 #ifdef TEMPEST_TYPEFACE
 #ifdef TEMPEST_MICRO_GROTESK
     S->custom_typeface? "Font: Micro Grotesk" :
-#elif defined(TEMPEST_TAHOMA)
-    S->custom_typeface? "Font: Tahoma" :
+#elif defined(TEMPEST_ANTONIO)
+    S->custom_typeface? "Font: Antonio" :
 #else
     S->custom_typeface? "Font: Verdana" :
 #endif
@@ -2253,9 +3140,10 @@ static int palette_select(u8 row){
   return 1;
 }
 static int custom_apply(u8 row){
-  if (row>=USER_TAKEOVER_ROW && row<=USER_CARDS_ROW){
+  if (row>=USER_TAKEOVER_ROW && row<=USER_MDC_ROW){
     u8 previous=S->custom_display;
-    S->custom_display^=(u8)(DISPLAY_TAKEOVER<<(row-USER_TAKEOVER_ROW));
+    u8 flag=row==USER_MDC_ROW? DISPLAY_MDC_MUTE : (u8)(DISPLAY_TAKEOVER<<(row-USER_TAKEOVER_ROW));
+    S->custom_display^=flag;
     u8 base=S->palette_have? S->palette_base : PALETTE_IDS[custom_preset()];
     if (palette_save(base,S->palette_is_user,S->palette_colors)) return 1;
     S->custom_display=previous;
@@ -2267,7 +3155,7 @@ static int custom_apply(u8 row){
   case 2: options^=CUSTOM_DIM_BLINK; break;
   case 3: scan^=4u; break;
   case 5: scan^=1u; break;
-#ifdef TEMPEST_FONT_BANK
+#ifdef TEMPEST_FONT_PICKER
   case 6:
 #ifdef TEMPEST_TYPEFACE
     if (!(options&CUSTOM_STOCK_FONT) && !(scan&2u)){ scan|=2u; break; }
@@ -2292,6 +3180,7 @@ static u8 pg_n(void){
   if (S->pg_which==PAGE_CUSTOM) return PROFILE_RESET_ROW+1;
   if (S->pg_which==PAGE_PALETTE_RESET) return CUSTOM_PALETTE_COUNT;
   if (S->pg_which==PAGE_DEFAULTS_RESET) return 1;
+  if (S->pg_which==PAGE_LOGGING) return 6;
 #endif
   return S->pg_which==4? 2 : S->pg_which==3? 8 : S->pg_which==2? sizeof(TH_TXT)/sizeof(TH_TXT[0]) : S->pg_which? 2 : BS_N;
 }
@@ -2312,12 +3201,11 @@ static const char *pg_txt(int i){
   return S->pg_which==4? SK_TXT[i] : S->pg_which==3? PD_TXT[i] : S->pg_which==2? TH_TXT[i] : S->pg_which? PP_TXT[i] : BS_TXT[i];
 }
 #define GUI_Exec    FN(0x41a24,int(*)(void))     /* stock: paint every invalid window now */
-/* Theme code in EEPROM 0xFC bits 5-6. For Custom, bit 7 distinguishes an
-   explicit selection from the factory value 0xFF. Other settings share bits 0-4. */
+/* Theme code in EEPROM 0xFC. The lower five bits store other settings. */
 __attribute__((minsize)) static void th_apply(u8 row){
 #ifdef TEMPEST_CUSTOM_THEME
   if (row>CUSTOM_THEME) return;
-  u8 b=0; EE_READ(EE_SPAN,&b,1); b=(u8)((b&~0xe0)|(row<<5));
+  u8 b=0; EE_READ(EE_SPAN,&b,1); b=(u8)((b&0x1f)|(theme_code(row)<<5));
 #else
   if (row>2) return;
   u8 b=0; EE_READ(EE_SPAN,&b,1); b=(u8)((b&~0x60)|(row<<5));
@@ -2365,7 +3253,9 @@ static const u8 TICK[6]={0x40,0x60,0x31,0x1b,0x0e,0x04};   /* 7x6 tick, bit0 = l
    hidden underneath.  Repainted whenever the selection moves (bs_cb invalidates S->pg_ov). */
 #ifdef TEMPEST_CUSTOM_THEME
 static void paint_palette(void){
-  const u32 canvas=0xFFF3F4F6u, ink=0xFF111820u, active=0xFF1F4774u;
+  int lcars=lcars_active();
+  u32 canvas=lcars? LCARS_BLACK : 0xFFF3F4F6u;
+  u32 ink=lcars? LCARS_PEACH : 0xFF111820u;
   fill(TRAW(canvas),0,0,139,93);
   GUI_SetFont(FONT10); GUI_SetTextMode(2);
   if (S->pg_which==PAGE_PALETTE){
@@ -2373,8 +3263,11 @@ static void paint_palette(void){
     int first_color=palette_first_color();
     for (int row=top;row<top+6 && row<pg_n();row++){
       int y=(row-top)*14, selected=row==S->pg_val;
-      if (selected) fill(TRAW(active),0,y,139,y+13);
-      GUI_SetColor(TRAW(selected? 0xFFFFFFFFu : ink)); text(pg_txt(row),6,y+2,110,y+12,0);
+      if (selected){
+        if (lcars) lcars_block(LCARS_PEACH,0,y+1,139,y+12);
+        else fill(TRAW(0xFF1F4774u),0,y,139,y+13);
+      }
+      GUI_SetColor(TRAW(selected? (lcars? LCARS_BLACK : C_BG) : ink)); text(pg_txt(row),6,y+2,110,y+12,0);
       if (row>=first_color){
         int role=row-first_color;
         u32 c=color_choice(role,role_default(role));
@@ -2391,16 +3284,17 @@ static void paint_palette(void){
   int led=S->pg_which==PAGE_LED_SWATCHES;
   int count=led? LED_COLOR_COUNT : SWATCH_COUNT;
   int saved=led? S->custom_led_color : S->palette_is_user? S->palette_colors[S->palette_role] : 0;
+  int height=led? 12 : 10;
   for (int i=0;i<count;i++){
-    int x=(led? 16 : 5)+22*(i%SWATCH_COLS), y=(led? 32 : 2)+15*(i/SWATCH_COLS);
+    int x=(led? 16 : 5)+22*(i%SWATCH_COLS), y=(led? 32 : 2)+(height+3)*(i/SWATCH_COLS);
     int selected=i==S->pg_val;
     u32 c=led? LED_COLORS[i].rgb : i? SWATCH_RGB[i] : role_default(S->palette_role);
-    fill(TRAW(selected? ink : 0xFF909AA4u),x,y,x+19,y+12);
-    if (selected) fill(TRAW(0xFFFFFFFFu),x+1,y+1,x+18,y+11);
-    fill(TRAW(c),x+2,y+2,x+17,y+10);
+    fill(TRAW(selected? ink : 0xFF909AA4u),x,y,x+19,y+height);
+    if (selected) fill(TRAW(0xFFFFFFFFu),x+1,y+1,x+18,y+height-1);
+    fill(TRAW(c),x+2,y+2,x+17,y+height-2);
     if (i==saved){
       GUI_SetFont(FONT8); GUI_SetColor(TRAW(lum(c)<1200? 0xFFFFFFFFu : ink));
-      text("*",x+2,y+2,x+17,y+10,2);
+      text("*",x+2,y+2,x+17,y+height-2,2);
     }
   }
   GUI_SetFont(FONT8); GUI_SetColor(TRAW(ink));
@@ -2414,10 +3308,56 @@ static void paint_palette(void){
     text(value,0,78,139,92,2);
   }
 }
+
+static void paint_logging(void){
+  const char *state=!mdc_enabled()? "Off" : S->mdc_setup==2? "Check modem" :
+                    S->mdc_armed? "Ready" : "Waiting";
+  fill(TBG(C_BG),0,0,139,LOG_HEIGHT-1);
+  GUI_SetFont(FONT10); GUI_SetTextMode(2); GUI_SetColor(C_FG);
+  text("MDC modem",5,1,76,13,0);
+  text(state,76,1,134,13,1);
+
+  const char *const labels[]={"Bursts","Frames","IDs"};
+  const u8 totals[]={S->mdc_syncs,S->mdc_frames,S->mdc_ids};
+  GUI_SetFont(FONT8);
+  for (int i=0;i<3;i++){
+    char number[4];
+    int x=5+i*45;
+    text(labels[i],x,16,x+29,26,0);
+    utoa_(totals[i],number);
+    text(number,x+28,16,x+43,26,1);
+  }
+  fill(C_DIM,5,30,134,30);
+
+  GUI_SetFont(FONT10);
+  GUI_SetColor(C_FG);
+  u8 count=S->log_count, next=S->log_next;
+  if (!count) text("No events yet",5,35,134,48,0);
+  for (int row=0;row<LOG_VISIBLE && S->pg_val+row<count;row++){
+    u32 index=(next+LOG_CAPACITY-1-S->pg_val-row)%LOG_CAPACITY;
+    radio_event_t event=S->events[index];
+    const char *label;
+    char id[9];
+    switch (event.kind){
+      case LOG_MDC_ID: format_mdc_id(id,event.value); label=id; break;
+      case LOG_MDC_CRC: label="MDC CRC failed"; break;
+      case LOG_MDC_OTHER: label="MDC other packet"; break;
+      case LOG_MDC_TIMEOUT: label="MDC timeout"; break;
+      default: label="Radio event"; break;
+    }
+    u32 age=(RTOS_TICKS-event.tick)/1000u;
+    char elapsed[12], *p=utoa_(age>=60? age/60 : age,elapsed);
+    *p++=age>=60? 'm' : 's'; *p=0;
+    int y=34+12*row;
+    text(label,5,y,104,y+12,0);
+    text(elapsed,105,y,134,y+12,1);
+  }
+}
 #endif
 __attribute__((minsize)) static void bs_list_cb(wmmsg_t *m){
   if (m->MsgId!=0x0f){ WM_DefaultProc(m); return; }
 #ifdef TEMPEST_CUSTOM_THEME
+  if (S->pg_which==PAGE_LOGGING){ paint_logging(); return; }
   if (S->pg_which>=PAGE_PALETTE && S->pg_which<PAGE_PALETTE_RESET){ paint_palette(); return; }
 #endif
   u8 n=pg_n(), saved=S->pg_which==4? S->sk_hide : S->pg_which==3? S->pd_idx : S->pg_which==2? S->theme : S->pg_which? 0xff : bs_current();
@@ -2427,16 +3367,56 @@ __attribute__((minsize)) static void bs_list_cb(wmmsg_t *m){
 #endif
   u8 top= S->pg_val>5? S->pg_val-5 : 0;            /* D024: 6 rows visible, the list scrolls with the selection */
   if (n>top+6) n=top+6;
+#ifdef TEMPEST_CUSTOM_THEME
+  int lcars=lcars_active(), lcars_theme=LCARS_DETAILED && lcars && S->pg_which==2;
+  if (lcars_theme) fill(LCARS_BLACK,0,0,159,77);
+  else
+#endif
   fill(TBG(C_BG),0,0,139,93);
   GUI_SetFont(FONT10); GUI_SetTextMode(2);
   for (int i=top;i<n;i++){
-    int y=(i-top)*14, cur=(i==S->pg_val);
-    if (cur) fill(TBG(C_BAR),0,y,139,y+13);                 /* selection bar, drawn by us (white text on top) */
-    if (i==saved) for (int r=0;r<6;r++) for (int c=0;c<7;c++) if (TICK[r]>>c&1) fill(cur? 0xFFFFFFFFu : 0xFF009600u,3+c,y+4+r,3+c,y+4+r);
+    int y=(i-top)*
+#ifdef TEMPEST_CUSTOM_THEME
+        (lcars_theme? 13 : 14)
+#else
+        14
+#endif
+        , cur=(i==S->pg_val);
+#ifdef TEMPEST_CUSTOM_THEME
+    if (lcars){
+      if (lcars_theme){
+        if (cur) lcars_block(LCARS_AMBER,7,y,153,y+11);
+        else fill(LCARS_BAND[(i-top)%3],8,y+2,11,y+9);
+        if (cur || i==saved) fill(cur? LCARS_BLACK : LCARS_AMBER,13,y+5,15,y+7);
+      } else {
+        if (cur) lcars_block(LCARS_PEACH,0,y+1,139,y+12);
+        else fill(LCARS_LAVENDER,0,y+2,1,y+11);
+        if (i==saved) fill(cur? LCARS_BLACK : LCARS_PEACH,6,y+6,8,y+8);
+      }
+    } else
+#endif
+    {
+      if (cur) fill(TBG(C_BAR),0,y,139,y+13);
+      if (i==saved) for (int r=0;r<6;r++) for (int c=0;c<7;c++) if (TICK[r]>>c&1)
+        fill(cur? 0xFFFFFFFFu : 0xFF009600u,3+c,y+4+r,3+c,y+4+r);
+    }
     u32 ink=cur? 0xFFFFFFFFu : C_FG;
+#ifdef TEMPEST_CUSTOM_THEME
+    if (lcars && cur) ink=LCARS_BLACK;
+#endif
     int x=13;
-    GUI_SetColor(ink); text(pg_txt(i),x,y+2,136,y+12,0);
+#ifdef TEMPEST_CUSTOM_THEME
+    if (lcars_theme){
+      GUI_SetColor(cur? LCARS_BLACK : LCARS_CREAM);
+      text(pg_txt(i),21,y+1,148,y+10,12);
+    } else
+#endif
+    { GUI_SetColor(ink); text(pg_txt(i),x,y+2,136,y+12,0); }
+#ifdef TEMPEST_CUSTOM_THEME
+    if (!S->pg_which){ GUI_SetColor(cur? ink : C_DIM); text(BS_STEP[i],13,y+2,136,y+12,1); }
+#else
     if (!S->pg_which){ GUI_SetColor(cur? 0xFFFFFFFFu : C_DIM); text(BS_STEP[i],13,y+2,136,y+12,1); }
+#endif
 #ifdef TEMPEST_CUSTOM_THEME
     if (S->pg_which==PAGE_CUSTOM && i==4){
       fill(TRAW(0xFF697481u),116,y+2,133,y+11);
@@ -2445,7 +3425,7 @@ __attribute__((minsize)) static void bs_list_cb(wmmsg_t *m){
 #endif
   }
 #ifdef TEMPEST_CUSTOM_THEME
-  if ((S->pg_which>=PAGE_PALETTE_RESET || S->pg_which==PAGE_CUSTOM) && S->pg_changed==2){
+  if ((S->pg_which==PAGE_PALETTE_RESET || S->pg_which==PAGE_DEFAULTS_RESET || S->pg_which==PAGE_CUSTOM) && S->pg_changed==2){
     GUI_SetFont(FONT8); GUI_SetColor(C_FG);
     text(S->pg_which==PAGE_PALETTE_RESET? "Could not save palette" : "Could not save settings",6,85,133,93,0);
   }
@@ -2457,11 +3437,22 @@ __attribute__((minsize)) static void bs_hdr_cb(wmmsg_t *m){
   text("Span",23,0,146,7,0); text("Step",23,0,146,7,1);
 }
 #ifdef TEMPEST_CUSTOM_THEME
-static const char *theme_softkey(void){ return S->pg_val==S->theme? "Customize" : "Select"; }
-static void update_theme_softkey(u32 client){ HDR_SetItemText(WM_GetDlgItem(client,0x85e),0,theme_softkey()); }
+static const char *theme_softkey(void){
+  return S->pg_val==THEME_LOGGING_ROW? "Open" : S->pg_val==S->theme? "Customize" : "Select";
+}
+static void update_theme_softkey(u32 client){
+  HDR_SetItemText(WM_GetDlgItem(client,0x85e),0,theme_softkey());
+  if (lcars_active()) WM_Invalidate(client);
+}
 #endif
 __attribute__((minsize)) static void bs_cb(wmmsg_t *m){
   u32 id=(u32)m->MsgId;
+#ifdef TEMPEST_CUSTOM_THEME
+  if (LCARS_DETAILED && id==0x0f && S->pg_which==2 && lcars_active()){
+    lcars_menu_footer(theme_softkey());
+    return;
+  }
+#endif
   if (id==0x1d){
 #ifdef TEMPEST_CUSTOM_THEME
     S->pg_client=m->hWin;
@@ -2476,23 +3467,35 @@ __attribute__((minsize)) static void bs_cb(wmmsg_t *m){
     if (S->pg_which==PAGE_LED_SWATCHES) title=SCAN_LED_COLOR_TITLE;
     if (S->pg_which==PAGE_PALETTE_RESET) title=RESET_THEME_TITLE;
     if (S->pg_which==PAGE_DEFAULTS_RESET) title=PROFILE_RESET_TITLE;
+    if (S->pg_which==PAGE_LOGGING) title=LOGGING_TITLE;
 #endif
     HDR_AddItem(h,0xa0,title,0xe);
     h=WM_GetDlgItem(m->hWin,0x80a);
     LB_SetSpacing(h,14); LB_SetFont(h,FONT10);   /* row pitch 14 px: all 6 rows fit above the soft keys (stock 0x16 showed 3) */
 #ifdef TEMPEST_CUSTOM_THEME
-    if (S->pg_which!=PAGE_SWATCHES && S->pg_which!=PAGE_LED_SWATCHES)
+    if (S->pg_which!=PAGE_SWATCHES && S->pg_which!=PAGE_LED_SWATCHES && S->pg_which!=PAGE_LOGGING)
 #endif
     {
       for (int i=0;i<pg_n();i++) LB_Insert(h,S->pg_which? pg_txt(i) : "",i);
       LB_SetSel(h,S->pg_val);
     }
-    S->pg_ov=WM_CreateChild(0,0,140,94,h,2,(void*)bs_list_cb,0);   /* D012: opaque overlay over the whole listbox (both pages) */
-    if (!S->pg_which) WM_CreateChild(0,18,160,8,m->hWin,3,(void*)bs_hdr_cb,0);  /* D017: 2 px gap below the blue title bar (was y16, abutting it) */
+    int list_height=94,list_width=140;
+#ifdef TEMPEST_CUSTOM_THEME
+    if (S->pg_which==PAGE_LOGGING) list_height=LOG_HEIGHT;
+    if (LCARS_DETAILED && S->pg_which==2 && lcars_active()){
+      LB_SetSpacing(h,13); list_width=160; list_height=78;
+    }
+#endif
+    S->pg_ov=WM_CreateChild(0,0,list_width,list_height,h,2,(void*)bs_list_cb,0);   /* D012: opaque overlay over the whole listbox (both pages) */
+    if (!S->pg_which
+#ifdef TEMPEST_CUSTOM_THEME
+      && !(LCARS_DETAILED && lcars_active())
+#endif
+  ) WM_CreateChild(0,18,160,8,m->hWin,3,(void*)bs_hdr_cb,0);  /* D017: 2 px gap below the blue title bar (was y16, abutting it) */
     h=WM_GetDlgItem(m->hWin,0x85e);
     WIN_SetBkColor(h,0xFF00B2EDu); HDR_SetTextColor(h,0xFF000000u); HDR_SetFont(h,FONT_SK);
 #ifdef TEMPEST_CUSTOM_THEME
-    HDR_AddItem(h,0x50,S->pg_which>=PAGE_PALETTE_RESET? "Reset" : S->pg_which==2? theme_softkey() : "Select",0xe);
+    HDR_AddItem(h,0x50,S->pg_which==PAGE_LOGGING? "" : S->pg_which>=PAGE_PALETTE_RESET? "Reset" : S->pg_which==2? theme_softkey() : "Select",0xe);
 #else
     HDR_AddItem(h,0x50,"Select",0xe);
 #endif
@@ -2512,6 +3515,14 @@ __attribute__((minsize)) static void bs_cb(wmmsg_t *m){
   if (id==0x0b) S->pg_hwin=0;                       /* D005: page closed by anything else (WM_DELETE) */
 #endif
   if (id==0x402 || id==0x403){
+#ifdef TEMPEST_CUSTOM_THEME
+    if (S->pg_which==PAGE_LOGGING){
+      if (id==0x402 && S->pg_val) S->pg_val--;
+      if (id==0x403 && S->pg_val+LOG_VISIBLE<S->log_count) S->pg_val++;
+      logging_refresh();
+      return;
+    }
+#endif
     S->pg_changed=1;
     if (id==0x402){ if (S->pg_val==0) S->pg_val=pg_n(); S->pg_val--; }
     else { if (++S->pg_val>=pg_n()) S->pg_val=0; }
@@ -2549,10 +3560,14 @@ __attribute__((minsize)) static u32 bs_key(u32 ctx){
   switch (code){
   case 4: if (ev!=3) break;                         /* Menu: select + save */
 #ifdef TEMPEST_CUSTOM_THEME
+    if (S->pg_which==PAGE_LOGGING) return 1;
     if (S->pg_which>=PAGE_CUSTOM && S->theme==CUSTOM_THEME && S->user_reset_pending && !finish_user_reset())
       return show_save_error();
     if (S->pg_which==2){
-      if (S->pg_val==S->theme){
+      if (S->pg_val==THEME_LOGGING_ROW){
+        WM_SendMsg(WM_GetClient(S->pg_hwin),0x401);
+        pg_module(ctx,0,3,PAGE_LOGGING);
+      } else if (S->pg_val==S->theme){
         WM_SendMsg(WM_GetClient(S->pg_hwin),0x401);
         pg_module(ctx,0,3,PAGE_CUSTOM);
       } else {
@@ -2684,7 +3699,7 @@ __attribute__((minsize)) static u32 pg_module(u32 ctx,u32 parent,u32 ev,u32 whic
     S->pg_which=(u8)which;
     S->pg_ctx=ctx; S->pg_changed=0; S->pg_val= which==4? S->sk_hide : which==3? S->pd_idx : which==2? S->theme : which? (u8)S->ptt_on : bs_current();
 #ifdef TEMPEST_CUSTOM_THEME
-    if (which==PAGE_CUSTOM) S->pg_val=0;
+    if (which==PAGE_CUSTOM || which==PAGE_LOGGING) S->pg_val=0;
     if (which==PAGE_PALETTE_RESET) S->pg_val=user_base_row();
     if (which==PAGE_DEFAULTS_RESET) S->pg_val=0;
     if (which==PAGE_PALETTE) S->pg_val=S->palette_row;
@@ -2693,7 +3708,14 @@ __attribute__((minsize)) static u32 pg_module(u32 ctx,u32 parent,u32 ev,u32 whic
 #endif
     { const u8 *src=(const u8*)TPL_LIST; u8 *dst=(u8*)BS_TPL;   /* stock template, but its listbox has 3 rows */
       for (int i=0;i<4*28;i++) dst[i]=src[i];
-      *(u32*)(dst+2*28+20) = (*(const u32*)(src+2*28+20) & ~0xffu) | (pg_n()>6? 6 : pg_n()); }   /* Para low byte = row count (D024: at most 6 shown) */
+      *(u32*)(dst+2*28+20) = (*(const u32*)(src+2*28+20) & ~0xffu) | (pg_n()>6? 6 : pg_n());
+#ifdef TEMPEST_CUSTOM_THEME
+      if (which==PAGE_LOGGING){
+        *(s16*)(dst+2*28+12)=18;
+        *(s16*)(dst+2*28+16)=LOG_HEIGHT;
+      }
+#endif
+    }   /* Para low byte = row count (D024: at most 6 shown) */
     S->pg_hwin=GUI_CreateDialogBox((const void*)BS_TPL,4,(void*)bs_cb,WM_GetDesktop(),0,0);
     return 0;
   }
@@ -2905,7 +3927,6 @@ __attribute__((minsize)) u32 ptt_target(u32 code,u32 cur,u8 *r){
    it (TX, release) is stock.  A long-press event while waiting is dropped (PTT handlers ignore it while
    in TX anyway).  Timing uses the RTOS tick count; the queue wait is 10 ticks, so the delay is checked at
    least that often. */
-#define RTOS_TICKS (*(volatile u32*)0x1fff94a0)   /* xTickCount (vTaskSetTimeOutState 0x12b6a: struct 0x1fff9494 + 0xc) */
 static u32 pd_hz(void){   /* RTOS tick rate from SysTick: clock source bit 2 = core clock, else core / 8 */
   u32 clk=SYSCLK; if (!((*(volatile u32*)0xE000E010)&4)) clk/=8;
   u32 hz=clk/((SYST_LOAD&0xffffff)+1); return (hz<100 || hz>10000)? 1000 : hz;
