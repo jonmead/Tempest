@@ -3,10 +3,11 @@
 """Live tone and programmed tone-squelch checks (Unicorn): live CTCSS/DCS decode while receiving.
 usage: verify_tone.py IMG.bin   (stock helpers 0xb39e / 0x35498 / 0x3547c run for real; BK4819 registers faked)"""
 import sys,struct
+import os
 from unicorn import *
 from unicorn.arm_const import *
 img=open(sys.argv[1],'rb').read(); B=0x4000
-SYM={k:int(v,16) for k,v in (l.split() for l in open(__file__.replace('verify_tone.py','scope_cave.sym')))}
+SYM={k:int(v,16) for k,v in (l.split() for l in open(os.environ.get('TEMPEST_SCOPE_SYMBOLS', __file__.replace('verify_tone.py','scope_cave.sym'))))}
 S=0x2001B000; STOP=0x7fff0; SP0=0x2001a000
 O=dict(rx=156,tn_kind=224,tn_scan=225,tn_rxt=226,tn_hold=227,tn_val=228,tn_save=232)
 ok=True

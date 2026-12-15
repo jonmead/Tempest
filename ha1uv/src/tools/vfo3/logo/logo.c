@@ -13,7 +13,7 @@ typedef unsigned int u32; typedef unsigned char u8; typedef signed char s8;
 #define GUI_DispStrHCenter FN(0x410b8,void(*)(const char*,int,int))   /* (s, centre x, y), sets TA_HCENTER */
 #define LCD_Flush          FN(0xf18c,void(*)(void))
 #define FONT8 ((const void*)0x68928)
-#include "logo_data.h"
+#include <logo_data.h>
 
 #define TEAL  0x00B8A8u
 #define ROYAL 0x2448DCu

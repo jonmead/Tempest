@@ -28,7 +28,7 @@ check() {
 
 CUSTOM=0
 NAME=HA1UV_V1.01.14.002_P003U.bin
-if [ "${TEMPEST_CUSTOM_THEME:-}" = 1 ] || [ -n "${TEMPEST_CUSTOM_FONT:-}" ] || [ -n "${TEMPEST_LCARS_KEYPRESS:-}" ]; then
+if [ "${TEMPEST_CUSTOM_THEME:-}" = 1 ] || [ -n "${TEMPEST_CUSTOM_FONT:-}" ] || [ -n "${TEMPEST_LCARS_KEYPRESS:-}" ] || [ "${TEMPEST_USB_CONTROL:-}" = 1 ]; then
   export TEMPEST_CUSTOM_THEME=1
   CUSTOM=1
   NAME=HA1UV_V1.01.14.002_P003U-Custom.bin
@@ -38,6 +38,7 @@ if [ "${TEMPEST_DMR_CAPTURE:-}" = 1 ]; then
   CUSTOM=1
   NAME=HA1UV_Tempest_DMR_Capture.bin
 fi
+if [ "${TEMPEST_USB_CONTROL:-}" = 1 ]; then NAME=HA1UV_Tempest_USB_Control.bin; fi
 NAME=${TEMPEST_ARTIFACT_NAME:-$NAME}
 case "$NAME" in
   */*|*\\*|.bin|mon_tafr.bin) echo "Invalid firmware artifact name: $NAME" >&2; exit 1 ;;
@@ -49,6 +50,9 @@ trap 'rm -rf -- "$BUILD"' EXIT
 trap 'exit 1' HUP INT TERM
 P003U="$BUILD/result/$NAME"
 mkdir "$BUILD/result"
+CAVE="$BUILD/scope_cave.bin"
+TEMPEST_SCOPE_SYMBOLS="$BUILD/scope_cave.sym"
+export TEMPEST_SCOPE_SYMBOLS
 
 echo "== stock"
 check "$STOCK" $STOCK_SHA
@@ -59,17 +63,17 @@ python3 "$T/build_tafr.py" "$BUILD/mon.bin" "$BUILD/mon_tafr.bin" >/dev/null
 check "$BUILD/mon_tafr.bin" $MON_TAFR_SHA
 
 echo "== 2/6 compile the add-on (scope.c + glue.S)"
-sh "$T/vfo3/scope/make_cave_clang.sh" >/dev/null 2>&1 || { echo "FAIL: clang build, run tools/vfo3/scope/make_cave_clang.sh to see why" >&2; exit 1; }
+sh "$T/vfo3/scope/make_cave_clang.sh" "$BUILD" >/dev/null
 
 echo "== 3/6 S-meter, band scope, waterfall, menus, themes"
-python3 "$T/vfo3/scope/build_scope.py" "$BUILD/mon_tafr.bin" "$BUILD/scope.bin" >/dev/null
+python3 "$T/vfo3/scope/build_scope.py" "$BUILD/mon_tafr.bin" "$BUILD/scope.bin" --cave "$CAVE" >/dev/null
 
 echo "== 4/6 3-VFO screens, 4-decimal display, version Tempest v1.1.0"
 python3 "$T/vfo3/build_vfo3.py" "$BUILD/scope.bin" "$BUILD/vfo3.bin" >/dev/null
 
 echo "== 5/6 Tempest boot logo"
 HA1UV_IMG="$STOCK" python3 "$T/vfo3/logo/build_logo.py" "$BUILD/vfo3.bin" "$BUILD/logo.bin" \
-  --scope-symbols "$T/vfo3/scope/scope_cave.sym" >/dev/null
+  --scope-symbols "$TEMPEST_SCOPE_SYMBOLS" >/dev/null
 
 echo "== 6/6 HA1UV: 3-VFO view on a UV radio"
 if [ -n "${TEMPEST_CUSTOM_FONT:-}" ]; then

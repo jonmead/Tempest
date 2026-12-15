@@ -82,15 +82,25 @@ if 'custom_font_glue' in SYM:
 if 'custom_typeface_glue' in SYM:
     put(0x42be0, asm('push {r4, r5, r6, lr}; mov r4, r0', 0x42be0),
         asm(f'b.w #{SYM["custom_typeface_glue"]}', 0x42be0))
+if 'tempest_boot_init' in SYM:
+    # Clear retained Tempest RAM at the handoff from stock startup to main.
+    put(0x4288, bytes.fromhex('00480047015a0300'),
+        asm(f'bl #{SYM["tempest_boot_init"]}; b.w #0x35a00', 0x4288))
 if 'mdc_poll_glue' in SYM:
     # Wrap the RX status/interrupt reads and preserve stock AF writes during packet mute.
     put(0x96bc, bytes.fromhex('2de9f041'), asm(f'b.w #{SYM["mdc_bk_write_glue"]}', 0x96bc))
+    put(0x9da8, bytes.fromhex('302087e4'), asm(f'b.w #{SYM["mdc_rx_start"]}', 0x9da8))
+    # The sleep and wake tails write REG_37, which controls the DSP clock.
+    for addr in (0xb0ae, 0xb0c8):
+        put(addr, asm('b.w #0x96bc', addr), asm(f'b.w #{SYM["mdc_rx_power"]}', addr))
     for addr, hook in ((0xa976, 'mdc_poll_glue'), (0xa9fe, 'mdc_irq_glue')):
         put(addr, asm('bl #0x9716', addr), asm(f'bl #{SYM[hook]}', addr))
     # The read hook acknowledges the interrupt exactly once.
     put(0xaa08, asm('bl #0x96bc', 0xaa08), asm('nop.w', 0xaa08))
 if 'lcars_main_menu' in SYM:
     put(0x1571c, struct.pack('<I', 0x1530d), struct.pack('<I', SYM['lcars_main_menu']|1))
+if 'usb_control' in SYM:
+    put(0x30a38, asm('bl #0x303fc', 0x30a38), asm(f'bl #{SYM["usb_control"]}', 0x30a38))
 if 'lcars_keypress' in SYM:
     # Case 14 is the stock keypad sound and has already passed the Key Beep
     # setting check. The other calls to the note scheduler remain stock.
@@ -101,12 +111,18 @@ if 'custom_systick_glue' in SYM:
     for addr in (0x34aa6, 0x34ac4, 0x34af0, 0x34afe):
         put(addr, asm('bl #0x34a7c', addr), asm(f'bl #{SYM["custom_scan_pa9"]}', addr))
     put(0x34b1c, bytes.fromhex('68686178'), asm(f'b.w #{SYM["custom_scan_status_glue"]}', 0x34b1c))
+    put(0x2ce94, asm('bl #0x2ceac', 0x2ce94), asm(f'bl #{SYM["scan_menu_key_glue"]}', 0x2ce94))
+    for addr, stock, hook in ((0x3cc66, 0x1af36, 'lcars_shutdown_open'),
+                              (0x3ccfe, 0x1afda, 'lcars_shutdown_close')):
+        put(addr, asm(f'bl #{stock}', addr), asm(f'bl #{SYM[hook]}', addr))
     put(0x3966e, bytes.fromhex('0d22b1fbf2f0'),
         asm(f'bl #{SYM["custom_scan_interval_glue"]}; nop', 0x3966e))
     put(0x1c1d0, struct.pack('<I', 0x1beab), struct.pack('<I', SYM['custom_status_cb']|1))
     put(0x45208, asm('bl #0x52a24', 0x45208), asm(f'bl #{SYM["custom_status_button"]}', 0x45208))
     put(0x46a20, asm('bl #0x52b38', 0x46a20), asm(f'bl #{SYM["custom_listview_paint"]}', 0x46a20))
     put(0x44be6, asm('mov r0, r5; blx r4', 0x44be6), asm(f'bl #{SYM["custom_card_paint_glue"]}', 0x44be6))
+    put(0x44f80, asm('bl #0x44f96', 0x44f80), asm(f'bl #{SYM["custom_header_resize"]}', 0x44f80))
+    put(0x47856, asm('bl #0x441b4', 0x47856), asm(f'bl #{SYM["custom_radio_indicator_glue"]}', 0x47856))
     put(0x485ce, asm('b.w #0x53e08', 0x485ce), asm(f'b.w #{SYM["custom_status_text"]}', 0x485ce))
     put(0x53e78, asm('bl #0x4138c', 0x53e78), asm(f'bl #{SYM["custom_vfo_name_draw"]}', 0x53e78))
     put(0x67bdc, struct.pack('<I', 0x4e1c9), struct.pack('<I', SYM['custom_status_bitmap24']|1))

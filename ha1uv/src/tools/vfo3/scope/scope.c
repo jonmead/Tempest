@@ -45,23 +45,70 @@ extern const cfg_t CFG;
 
 /* ---------------- stock firmware entry points ------------------------------ */
 #define FN(a,t) ((t)((a)|1))
+#ifdef TEMPEST_CUSTOM_THEME
+/* Direct Thumb branches leave more room for the skin and avoid indirect calls. */
+extern void bk_write(u32,u32);
+extern u32 bk_read(u32);
+extern u32 GUI_SetColor(u32);
+extern const void* GUI_SetFont(const void*);
+extern int GUI_SetTextMode(int);
+extern void GUI_FillRect(int,int,int,int);
+extern void GUI_DispStrRect(const char*,const void*,int,int);
+extern void WM_Invalidate(u32);
+extern void WM_InvalAll(u32);
+extern u32 WM_GetDlgItem(u32,int);
+extern u8* ALLOC_LockH(u32);
+extern void ALLOC_UnlockH(u8**);
+extern void bk_setfreq(u32);
+extern u32 WM_CreateChild(int,int,int,int,u32,u32,void*,int);
+extern void WM_DefaultProc(void*);
+extern u32 EE_WRITE(u32,u32,const u8*,u32);
+extern u32 EE_READ(u32,u8*,u32);
+extern int GUI_CharWidth(u32);
+extern u32 GUI_NextChar(const char**);
+extern void WM_DeleteWin(u32);
+extern u32 GUI_CreateDialogBox(const void*,int,void*,u32,int,int);
+extern u32 WM_GetDesktop(void);
+extern u32 WM_GetClient(u32);
+extern void WM_SendMsg(u32,u32);
+extern void GUI_EndDialog(u32,int);
+extern void HDR_SetTextColor(u32,u32);
+extern void HDR_SetFont(u32,const void*);
+extern void HDR_AddItem(u32,int,const char*,int);
+extern void LB_SetSel(u32,int);
+#else
 #define bk_write   FN(0x96bc,void(*)(u32,u32))
 #define bk_read    FN(0x9716,u32(*)(u32))
-#define bk_setfreq FN(0x9fda,void(*)(u32))
 #define GUI_SetColor     FN(0x42ba6,u32(*)(u32))
 #define GUI_SetFont      FN(0x42be0,const void*(*)(const void*))
 #define GUI_SetTextMode  FN(0x42cd4,int(*)(int))
 #define GUI_FillRect     FN(0x41ae8,void(*)(int,int,int,int))
 #define GUI_DispStrRect  FN(0x411c8,void(*)(const char*,const void*,int,int))
-#define WM_CreateChild   FN(0x48f98,u32(*)(int,int,int,int,u32,u32,void*,int))
 #define WM_Invalidate    FN(0x498c0,void(*)(u32))
 #define WM_InvalAll      FN(0x498c6,void(*)(u32))
-#define WM_DefaultProc   FN(0x49108,void(*)(void*))
-#define RxPopup          FN(0x2b670,void(*)(u32,u32,u32,u32,u32))
-#define DLG_MainCb       FN(0x146e4,void(*)(void*))
 #define WM_GetDlgItem    FN(0x493cc,u32(*)(u32,int))
 #define ALLOC_LockH      FN(0x406f0,u8*(*)(u32))
 #define ALLOC_UnlockH    FN(0x4079c,void(*)(u8**))
+#define bk_setfreq FN(0x9fda,void(*)(u32))
+#define WM_CreateChild   FN(0x48f98,u32(*)(int,int,int,int,u32,u32,void*,int))
+#define WM_DefaultProc   FN(0x49108,void(*)(void*))
+#define EE_WRITE FN(0xf218,u32(*)(u32,u32,const u8*,u32))
+#define EE_READ FN(0xf2a4,u32(*)(u32,u8*,u32))
+#define GUI_CharWidth FN(0x41d10,int(*)(u32))
+#define GUI_NextChar FN(0x43010,u32(*)(const char**))
+#define WM_DeleteWin FN(0x4a15c,void(*)(u32))     /* deferred delete, as GUI_EndDialog uses it */
+#define GUI_CreateDialogBox FN(0x40c80,u32(*)(const void*,int,void*,u32,int,int))
+#define WM_GetDesktop    FN(0x493b4,u32(*)(void))
+#define WM_GetClient     FN(0x4939e,u32(*)(u32))   /* WM_GetClientWindow(hWin): sends WM_GET_CLIENT_WINDOW (0x17) */
+#define WM_SendMsg       FN(0x49c4a,void(*)(u32,u32))
+#define GUI_EndDialog    FN(0x41a00,void(*)(u32,int))
+#define HDR_SetTextColor FN(0x45110,void(*)(u32,u32))
+#define HDR_SetFont      FN(0x44f58,void(*)(u32,const void*))
+#define HDR_AddItem      FN(0x44ad0,void(*)(u32,int,const char*,int))
+#define LB_SetSel        FN(0x479f8,void(*)(u32,int))
+#endif
+#define RxPopup          FN(0x2b670,void(*)(u32,u32,u32,u32,u32))
+#define DLG_MainCb       FN(0x146e4,void(*)(void*))
 #define FONT16  ((const void*)0x6b020)
 #define FONT10  ((const void*)0x6a580)       /* 10 px font of the 2-VFO panels */
 #define FONT8   ((const void*)0x68928)
@@ -75,7 +122,7 @@ extern const cfg_t CFG;
 
 #define NMAX 49
 #ifdef TEMPEST_CUSTOM_THEME
-#define MDC_REG_COUNT 9
+#define MDC_REG_COUNT 8
 #define MDC_FRAME_WORDS 7
 enum { COLOR_BG, COLOR_TEXT, COLOR_DIM, COLOR_SELECTED_BG, COLOR_RX_BG, COLOR_RX_FG, COLOR_MENU_BG,
        COLOR_VFO_A_BG, COLOR_VFO_A_FG, COLOR_VFO_B_BG, COLOR_VFO_B_FG, COLOR_VFO_C_BG, COLOR_VFO_C_FG,
@@ -85,6 +132,12 @@ enum { PAGE_CUSTOM=5, PAGE_PALETTE, PAGE_SWATCHES, PAGE_LED_SWATCHES, PAGE_PALET
 enum { LOG_MDC_ID, LOG_MDC_CRC, LOG_MDC_OTHER, LOG_MDC_TIMEOUT };
 enum { LOG_CAPACITY=8, LOG_VISIBLE=4, LOG_HEIGHT=90 };
 typedef struct { u32 tick; u16 value; u8 kind; } radio_event_t;
+typedef struct {
+  u32 ready, audio_open, sync, muted, first_word, frame, restored;
+  u16 vector, af_before, af_muted;
+  u8 source, words;
+  u16 fifo[MDC_FRAME_WORDS], max_sample_gap, max_poll_gap;
+} mdc_trace_t;
 enum { PALETTE_PRESET_ROW, PALETTE_RESET_ROW, PALETTE_FIRST_COLOR };
 #if defined(TEMPEST_FONT_BANK) && !defined(TEMPEST_TAHOMA)
 #define TEMPEST_FONT_PICKER
@@ -167,24 +220,26 @@ typedef struct {
   u8 custom_display, vfo_name_paint;
   u32 hw_activity;
   u8 profile_mask, user_reset_pending;
-  u8 mdc_armed, mdc_receiving, mdc_negative, mdc_valid, mdc_sync_seen;
+  u8 mdc_armed, mdc_receiving, mdc_negative, mdc_valid;
   u16 mdc_af, mdc_id;
   u16 mdc_saved[MDC_REG_COUNT], mdc_irq_mask;
-  u32 mdc_start, mdc_seen;
-  u16 mdc_fifo[MDC_FRAME_WORDS];
-  u8 mdc_words, mdc_setup, mdc_syncs, mdc_frames, mdc_ids;
+  u32 mdc_seen;
+  u8 mdc_setup, mdc_syncs, mdc_frames, mdc_ids, mdc_observed;
   u8 log_next, log_count;
   radio_event_t events[LOG_CAPACITY];
   u32 mdc_probe;
   u8 lcars_selected;
   s16 lcars_menu_row;
-  u32 lcars_main_list;
+  u32 shutdown_window;
+  mdc_trace_t mdc_trace;
+  u32 mdc_ready, mdc_audio_open, mdc_last_sample, mdc_last_poll;
+  u8 mdc_latch, mdc_awake_now;
 #endif
 } st_t;
 #define S ((st_t*)0x2001B000)
 /* Distinguish the larger Custom state even if the bootloader left the old RAM intact. */
 #ifdef TEMPEST_CUSTOM_THEME
-#define SMAGIC 0x50430012u
+#define SMAGIC 0x50430013u
 #else
 #define SMAGIC 0x50430003u
 #endif
@@ -195,6 +250,13 @@ static void st_init(void){
   for (int i=0;i<NMAX;i++) S->dbm[i]=-200;
   S->meter_dbm=-200; S->home_dbm=-200; S->other_dbm=-200; S->meter_t=-2000; S->other_t=-2000; S->scope_off=(CFG.scope_on!=1); S->rxslot=0xff; S->mklast=0xff; S->magic=SMAGIC;
 }
+
+#ifdef TEMPEST_CUSTOM_THEME
+void tempest_boot_init(void){
+  S->magic=0;
+  st_init();
+}
+#endif
 
 static void th_install(void);   /* D020, below */
 
@@ -221,15 +283,77 @@ static s16 smooth_t(s16 m,s32 t,int reset){ return (s16)((reset || m<=-2000 || t
 
 #define VFOLIST ((volatile u8*)0x1fffaacc)    /* [0] count, [3..] VFO ids in panel order */
 #define SELSLOT (*(volatile u8*)0x1fff9850)   /* highlighted panel slot */
+#ifdef TEMPEST_CUSTOM_THEME
+__attribute__((noinline))
+#endif
 static u8 *radio_ptr(void){
   u32 ctx=*(volatile u32*)(MAINDLG+8); return ctx? *(u8**)(ctx+4) : 0;
 }
 static u32 rd32(const u8*p){ return p[0]|(p[1]<<8)|(p[2]<<16)|((u32)p[3]<<24); }
+#ifdef TEMPEST_USB_CONTROL
+static u32 pd_hz(void);
+static void bcopy_(u8 *d,const u8 *s,u32 n);
+
+__attribute__((noinline)) static u32 usb_mdc_trace(const u8 *packet){
+  /* Stock appends CRC and sends synchronously from this local buffer. */
+  enum { HEADER=20, TRACE=sizeof(mdc_trace_t), TAIL=8 };
+  u32 aligned[(HEADER+TRACE+TAIL+6)/4];
+  u8 *out=(u8*)aligned;
+  bcopy_(out,packet,HEADER);
+  out[12]=HEADER+TRACE+TAIL-14;
+  out[13]=0;
+  out[15]=3;
+  bcopy_(out+HEADER,(const u8*)&S->mdc_trace,TRACE);
+  u16 *tail=(u16*)(out+HEADER+TRACE);
+  tail[0]=(u16)pd_hz();
+  tail[1]=S->mdc_observed;
+  tail[2]=S->mdc_syncs|(S->mdc_frames<<8);
+  tail[3]=S->mdc_ids|(S->mdc_receiving<<8)|(S->mdc_awake_now<<9);
+  return FN(0x303fc,u32(*)(u8*,u32))(out,HEADER+TRACE+TAIL);
+}
+
+/* Reserved RDTP request on the already CRC-checked stock dispatcher.
+   Send channel steps through the ordinary key queue. */
+u32 usb_control(u8 *packet,u32 length){
+  u32 (*reply)(u8*,u32)=FN(0x303fc,u32(*)(u8*,u32));
+  if (length!=25 || packet[14]!=0xe1 || packet[15]!=2 || rd32(packet+20)!=0x31435054u)
+    return reply(packet,length);
+
+  const u8 *radio=radio_ptr();
+  u8 action=packet[24],result=0;
+  if (action==3) return usb_mdc_trace(packet);
+  u8 slot=SELSLOT, band=slot<3 && slot<VFOLIST[0]? VFOLIST[3+slot] : 0xff;
+  u32 hz=radio && band<3? rd32(radio+band*40+0xd5) : 0;
+  if (action){
+    result=3;
+    if (action<=2){
+      result=1;
+      if (radio && *(volatile u32*)(MAINDLG+4) && radio[0xc]==2 && !radio[0xd] &&
+          !(radio[8]&0x4a) && !(RXDRV[0]&1) && !S->wf && !*(volatile u8*)0x1fff9855u){
+        u32 raw[3]={action==1? 0x0d01 : 0x0e01,3,0};
+        u32 queue=*(volatile u32*)0x1fffaaf8u;
+        if (queue) result=FN(0x1102a,u32(*)(u32,void*,u32,u32))(queue,raw,0,0)==1? 0 : 2;
+      }
+    }
+  }
+  packet[12]=14;
+  packet[13]=0;
+  packet[15]=3;
+  packet[20]=action;
+  packet[21]=result;
+  packet[22]=band;
+  packet[23]=radio? radio[0xd]==1? 2 : RXDRV[0]&1 : 0xff;
+  packet[24]=(u8)hz;
+  packet[25]=(u8)(hz>>8);
+  packet[26]=(u8)(hz>>16);
+  packet[27]=(u8)(hz>>24);
+  return reply(packet,28);
+}
+#endif
 
 /* scope on/off kept across power-off in bit 7 of global settings byte 0x49 (unused by stock and CHIRP:
    'rev_4'; every stock writer of 0x49 masks only bits 0-6).  Settings RAM copy = radio[0x28], loaded
    from EEPROM 0x9C (0x60 bytes) at boot; the stock page writer 0xf218(addr,_,buf,len) stores it back. */
-#define EE_WRITE FN(0xf218,u32(*)(u32,u32,const u8*,u32))
 #define SET_SCOPE 0x49
 /* The receive record belongs to the frequency the stock scheduler is
    listening to, which can differ from the selected VFO during watch. */
@@ -246,12 +370,15 @@ static u8 *settings_ptr(void){ u8 *r=radio_ptr(); return r? *(u8**)(r+0x28) : 0;
 /* scope span: 37 bars at 5 / 6.25 / 10 / 12.5 / 25 kHz.  Span code in EEPROM byte 0xFC (bits 0-2), just
    after the 0x60-byte settings block 0x9C..0xFB: no stock code reads or writes it (only the factory-reset
    copy of 100 bytes from 0xCCF4 covers it).  Code 0 (blank EEPROM / any other value) = 6.25 kHz. */
-#define EE_READ FN(0xf2a4,u32(*)(u32,u8*,u32))
 #define EE_SPAN 0xfc
 /* D024: PTT Delay code in EEPROM byte 0xFD (also outside the 0x60-byte settings block; only the factory-reset
    copy covers it): 1..7 = row of PD_MS, anything else (blank 0x00 / 0xFF) = Off */
 #define EE_PD 0xfd
 #ifdef TEMPEST_CUSTOM_THEME
+__attribute__((noinline)) static int scan_has_rx_tone(const u8 *radio){
+  const u8 *record=*(const u8 *const*)(radio+0x144);
+  return record && (channel_tone(record,0)[0]&0xc0);
+}
 #define EE_CUSTOM 0xfe
 #define EE_CUSTOM_LED 0xff
 #define CUSTOM_LED_LEGACY_TAG 0xd0
@@ -628,11 +755,12 @@ static int profile_save(void){
 #define SCAN_PA13 (1u<<13)
 #define STOCK_SCAN_PA9 FN(0x34a7c,void(*)(void*,u32))
 #define STOCK_PA13_STATE (*(const volatile u8*)0x1fff92aau)
+#define STOCK_SCAN_FLASH (*(const volatile u8*)0x1fffa8d9u)
 
 static int custom_scan_led(void){
   if (!custom_active()) return 0;
   const volatile u8 *radio=(const volatile u8*)S->custom_scan_radio;
-  return radio && radio[0xc]==3 && radio[0xd]!=1 && !(RXDRV[0]&1);
+  return radio && radio[0xc]==3 && (radio[0xd]==0 || radio[0xd]==2);
 }
 /* Leave the stock blink and its countdown intact. Only intercept its two LED
    writes when idle scanning owns the GPIO; other RX/TX callers stay stock. */
@@ -646,8 +774,7 @@ u32 custom_scan_interval(const void *ctx){
   if (!custom_active() || !S->custom_scan_fast) return STOCK_SCAN_TICKS;
   const u8 *radio=*(const u8 *const*)((const u8*)ctx+4);
   if (!radio || radio[0xc]!=3 || radio[0xd]!=0 || (RXDRV[0]&1)) return STOCK_SCAN_TICKS;
-  const u8 *channel=*(const u8 *const*)(radio+0x144);
-  return channel && !(channel_tone(channel,0)[0]&0xc0)? 10 : STOCK_SCAN_TICKS;
+  return *(const u8 *const*)(radio+0x144) && !scan_has_rx_tone(radio)? 10 : STOCK_SCAN_TICKS;
 }
 void custom_scan_pa9(void *ctx,u32 on){
   if (custom_scan_led() && S->custom_led_active){ S->custom_led_red=(u8)on; return; }
@@ -689,7 +816,7 @@ void custom_systick(void){
     S->custom_led_active=1;
   }
   u32 duty=(S->custom_options&CUSTOM_DIM_BLINK)?
-    (S->custom_blink_ticks<DIM_BLINK_TICKS? DIM_LED_DUTY : 0u) : ((u32)S->custom_led_red<<8);
+    (S->custom_blink_ticks<DIM_BLINK_TICKS? DIM_LED_DUTY : 0u) : (STOCK_SCAN_FLASH? 256u : 0u);
   u32 red_duty=(duty*LED_COLORS[S->custom_led_color].red_mix+8u)>>4;
   u32 red=(S->custom_led_accumulator&255u)+red_duty;
   u32 green=(S->custom_led_accumulator>>8)+duty-red_duty;
@@ -755,6 +882,9 @@ const void *custom_font_bitmap(const void *bitmap){
 #define theme_palette() (S->theme)
 #endif
 static const u16 SPAN_STEP[5]={6250,5000,10000,12500,25000};
+#ifdef TEMPEST_CUSTOM_THEME
+__attribute__((noinline))
+#endif
 static u32 step_hz(void){ return S->span<5? SPAN_STEP[S->span] : CFG.step_hz; }
 #ifdef TEMPEST_CUSTOM_THEME
 static void theme_settings_load(void){
@@ -819,9 +949,11 @@ static void scope_save(void){
 
 #ifdef TEMPEST_CUSTOM_THEME
 enum {
-  MDC_SYNC = 1u<<1, MDC_FIFO = 1u<<12, MDC_FINISHED = 1u<<13,
-  MDC_IRQS = MDC_SYNC|MDC_FIFO|MDC_FINISHED,
-  MDC_RX = 0x1008, MDC_FIFO_THRESHOLD = 4, MDC_SYNC_STATUS = 0xc0,
+  MDC_SYNC = 1u<<1, MDC_FINISHED = 1u<<13,
+  MDC_IRQS = MDC_SYNC|MDC_FINISHED,
+  MDC_RX = 0x1008,
+  MDC_SEEN_IRQ=1, MDC_SEEN_RX=2, MDC_SEEN_POLL=4, MDC_SEEN_SYNC=8,
+  MDC_FROM_LATCH=1, MDC_FROM_IRQ, MDC_FROM_FINISHED,
   MDC_AF_MODE = 0x0f00, MDC_AF_FM = 0x0100, MDC_TIMEOUT_MS = 200, MDC_DISPLAY_MS = 4000, MDC_PROBE_MS = 250
 };
 
@@ -830,9 +962,9 @@ enum {
    selection, the sync MSB also selects the modem's preamble polarity.
    See the BK4819 V3 register list and the UV-K5 MDC receive setup. */
 static const struct { u16 value; u8 reg; } MDC_REGS[MDC_REG_COUNT] = {
-  {MDC_RX,0x59}, {0x3f03,0x58}, {0x3065,0x72}, {0x00e0,0x70},
-  {0x7240,0x5a}, {0x99a7,0x5b}, {0x5625,0x5c}, {0x0d00,0x5d},
-  {(64u<<3)|MDC_FIFO_THRESHOLD,0x5e}
+  {MDC_RX,0x59}, {0x00e0,0x70}, {0x3065,0x72}, {0x3f03,0x58},
+  {0x7240,0x5a}, {0x99a7,0x5b}, {0x5625,0x5c},
+  {0x0d00,0x5d}
 };
 
 static int mdc_enabled(void){
@@ -852,33 +984,43 @@ static void log_event(u8 kind,u16 value){
 }
 
 static void mdc_rearm(void){
-  S->mdc_words=0;
   bk_write(0x59,0xc008);    /* clear both FSK FIFOs before enabling RX */
   bk_write(0x59,MDC_RX);
 }
 
-static void mdc_begin(u32 status){
-  if (S->mdc_receiving) return;
+extern void mdc_bk_write_raw(u32 reg,u32 value);
+
+static void mdc_begin(u32 status,u8 source){
+  S->mdc_latch=1;
+  S->mdc_trace.words=0;
+  S->mdc_trace.vector=0;
+  S->mdc_trace.ready=S->mdc_ready;
+  S->mdc_trace.audio_open=S->mdc_audio_open;
+  S->mdc_trace.sync=RTOS_TICKS;
+  S->mdc_trace.source=(u8)(source|(status&0x80));
+  S->mdc_trace.restored=0;
   if (S->mdc_syncs<255) S->mdc_syncs++;
-  S->mdc_sync_seen=1;
   S->mdc_negative=(status>>7)&1u;
   S->mdc_af=(u16)bk_read(0x47);
-  S->mdc_start=RTOS_TICKS;
   S->mdc_receiving=1;
-  if ((S->mdc_af&MDC_AF_MODE)==MDC_AF_FM) bk_write(0x47,S->mdc_af);
+  S->mdc_trace.af_before=S->mdc_af;
+  if (S->mdc_af&MDC_AF_MODE) mdc_bk_write_raw(0x47,S->mdc_af&~MDC_AF_MODE);
+  S->mdc_trace.af_muted=(u16)bk_read(0x47);
+  S->mdc_trace.muted=RTOS_TICKS;
   logging_refresh();
 }
 
 static void mdc_release(void){
   if (!S->mdc_receiving) return;
   S->mdc_receiving=0;
-  if ((S->mdc_af&MDC_AF_MODE)==MDC_AF_FM) bk_write(0x47,S->mdc_af);
+  if (S->mdc_af&MDC_AF_MODE) mdc_bk_write_raw(0x47,S->mdc_af);
+  S->mdc_trace.restored=RTOS_TICKS;
 }
 
 __attribute__((minsize,noinline)) static void mdc_disarm(void){
   if (!S->mdc_armed) return;
   mdc_release();
-  S->mdc_armed=0;
+  S->mdc_awake_now=S->mdc_armed=0;
   S->mdc_setup=0;
   S->mdc_valid=0;
   u32 mask=bk_read(0x3f);
@@ -897,66 +1039,141 @@ __attribute__((minsize)) u32 mdc_write_filter(u32 reg,u32 value){
   else if (reg==0x3f){
     S->mdc_irq_mask=(u16)(value&MDC_IRQS);
     value|=MDC_IRQS;
-  } else if (S->mdc_receiving){
-    S->mdc_af=(u16)value;
-    if ((value&MDC_AF_MODE)==MDC_AF_FM) value&=~MDC_AF_MODE;
+  } else {
+    if ((value&MDC_AF_MODE)==MDC_AF_FM){
+      S->mdc_audio_open=RTOS_TICKS;
+      if (S->mdc_receiving && !S->mdc_trace.audio_open) S->mdc_trace.audio_open=S->mdc_audio_open;
+    }
+    if (S->mdc_receiving){
+      S->mdc_af=(u16)value;
+      value&=~MDC_AF_MODE;
+    }
   }
   return value;
 }
 
 static int mdc_configured(void){
-  return (bk_read(0x59)&MDC_RX)==MDC_RX && bk_read(0x58)==MDC_REGS[1].value &&
-         (bk_read(0x3f)&MDC_IRQS)==MDC_IRQS;
+  for (u32 i=0;i<MDC_REG_COUNT;i++)
+    if (bk_read(MDC_REGS[i].reg)!=MDC_REGS[i].value) return 0;
+  return (bk_read(0x3f)&MDC_IRQS)==MDC_IRQS;
 }
 
-/* Runs in the stock receiver task before its interrupt status read. */
+static void mdc_mark_awake(void){
+  S->mdc_awake_now=1;
+  S->mdc_audio_open=0;
+  S->mdc_ready=S->mdc_last_sample=S->mdc_last_poll=RTOS_TICKS;
+}
+
+static int mdc_rx_allowed(const u8 *radio){
+  if (!CFG.enable || !mdc_enabled() || !radio || radio[0xd]==1 || (radio[8]&2)) return 0;
+  if (radio[0xc]==2) return 1;
+  if (radio[0xc]!=3) return 0;
+  /* Leave the decoder and IRQs to stock during a coded scan dwell. */
+  return !scan_has_rx_tone(radio);
+}
+
+__attribute__((minsize,noinline)) static void mdc_arm(void){
+  /* Tone 2 and other FSK users share these registers. */
+  if ((bk_read(0x70)&0x8080) || (bk_read(0x58)&1)) return;
+  for (u32 i=0;i<MDC_REG_COUNT;i++){
+    u32 reg=MDC_REGS[i].reg;
+    S->mdc_saved[i]=(u16)bk_read(reg);
+    if (i) bk_write(reg,MDC_REGS[i].value);
+  }
+  mdc_rearm();
+  /* Stock still owns the pending interrupt vector and its other mask bits. */
+  u32 mask=bk_read(0x3f);
+  S->mdc_irq_mask=(u16)(mask&MDC_IRQS);
+  bk_write(0x3f,mask|MDC_IRQS);
+  S->mdc_armed=1;
+  mdc_mark_awake();
+  S->mdc_probe=RTOS_TICKS;
+  S->mdc_setup=mdc_configured()? 1 : 2;
+  logging_refresh();
+}
+
+static void mdc_restart(void){
+  mdc_release();
+  mdc_rearm();
+}
+
+static void mdc_awake(void){
+  if (!mdc_rx_allowed(radio_ptr())){
+    if (S->magic==SMAGIC) mdc_disarm();
+    return;
+  }
+  if (S->mdc_armed){
+    mdc_restart();
+    mdc_mark_awake();
+  } else mdc_arm();
+}
+
+/* These are the final writes of stock RX setup and battery-save wake, respectively. */
+__attribute__((minsize)) void mdc_rx_start(u32 unused,u32 power){
+  (void)unused;
+  bk_write(0x30,power);
+  if (power&1) mdc_awake();
+}
+
+__attribute__((minsize)) void mdc_rx_power(u32 unused,u32 power){
+  (void)unused;
+  bk_write(0x37,power);
+  if (!(power&4)) S->mdc_awake_now=0;
+  else if (RXDRV[0x10]&1) mdc_awake();
+}
+
+static void mdc_gap(u32 *last,u16 *max){
+  u32 now=RTOS_TICKS, gap=now-*last;
+  *last=now;
+  if (gap>*max) *max=(u16)(gap>65535? 65535 : gap);
+}
+
+/* Sample the modem on both radio ticks. Stock continues to own all IRQ
+   reads and acknowledgements on even ticks. A held latch is counted once. */
+static void mdc_sample_sync(void){
+  mdc_gap(&S->mdc_last_sample,&S->mdc_trace.max_sample_gap);
+  u32 status=bk_read(0x0b);
+  if (!(status&0xc0)){
+    S->mdc_latch=0;
+    return;
+  }
+  S->mdc_observed|=MDC_SEEN_SYNC;
+  if (!S->mdc_latch && !S->mdc_receiving && (RXDRV[0]&1)) mdc_begin(status,MDC_FROM_LATCH);
+}
+
+/* Covers receiver wakeups and toggling MDC while already in receive mode. */
 __attribute__((minsize)) u32 mdc_poll(const u8 *radio){
-  int rx=radio[0xc]==2 || radio[0xc]==3;
-  if (!CFG.enable || !mdc_enabled() || !rx || radio[0xd]==1 || (radio[8]&2) || !(bk_read(0x30)&1)){
+  if (!mdc_rx_allowed(radio) || !(bk_read(0x30)&1)){
     if (S->magic==SMAGIC) mdc_disarm();
   } else if (!S->mdc_armed){
-    /* The stock tone generator shares REG_70/72. Wait for both tone
-       generators and any other FSK setup to be idle before taking them. */
-    if (!(bk_read(0x70)&0x8080) && !(bk_read(0x58)&1)){
-      for (u32 i=0;i<MDC_REG_COUNT;i++){
-        u32 reg=MDC_REGS[i].reg;
-        S->mdc_saved[i]=(u16)bk_read(reg);
-        if (i) bk_write(reg,MDC_REGS[i].value);  /* REG_59 is enabled last. */
-      }
-      u32 mask=bk_read(0x3f);
-      S->mdc_irq_mask=(u16)(mask&MDC_IRQS);
-      bk_write(0x3f,mask|MDC_IRQS);
-      mdc_rearm();
-      S->mdc_armed=1;
-      S->mdc_sync_seen=0;
-      S->mdc_probe=RTOS_TICKS;
-      S->mdc_setup=mdc_configured()? 1 : 2;
-      logging_refresh();
-    }
-  } else {
-    u32 now=RTOS_TICKS;
-    if (S->mdc_valid && now-S->mdc_seen>=MDC_DISPLAY_MS) S->mdc_valid=0;
-    if (!S->mdc_receiving && now-S->mdc_probe>=MDC_PROBE_MS){
-      S->mdc_probe=now;
-      if (!mdc_configured()){
-        mdc_disarm();
-        S->mdc_setup=2;
-        logging_refresh();
-      }
-    }
-    if (S->mdc_receiving && now-S->mdc_start>=MDC_TIMEOUT_MS){
-      mdc_release();
-      mdc_rearm();
-      log_event(LOG_MDC_TIMEOUT,0);
-    }
+    mdc_arm();
   }
   u32 status=bk_read(0x0c);
-  if (S->magic==SMAGIC && S->mdc_armed && !(status&1u)){
-    /* Sync polarity is independently observable, even when REG_0C did
-       not report a pending interrupt. Treat a held latch as one burst. */
-    u32 sync=bk_read(0x0b)&MDC_SYNC_STATUS;
-    if (!sync) S->mdc_sync_seen=0;
-    else if (!S->mdc_sync_seen) mdc_begin(sync);
+  if (S->magic==SMAGIC && S->mdc_armed){
+    /* A delayed poll can find a complete frame after the timeout.
+       Leave its FIFO intact for the stock interrupt dispatch below. */
+    if (!(status&1)){
+      u32 now=RTOS_TICKS;
+      if (S->mdc_receiving){
+        if (now-S->mdc_trace.sync>=MDC_TIMEOUT_MS){
+          mdc_restart();
+          log_event(LOG_MDC_TIMEOUT,0);
+        }
+      } else if (now-S->mdc_probe>=MDC_PROBE_MS){
+        S->mdc_probe=now;
+        if (!mdc_configured()){
+          mdc_disarm();
+          S->mdc_setup=2;
+          logging_refresh();
+          return status;
+        }
+      }
+    }
+    u8 old=S->mdc_observed;
+    mdc_gap(&S->mdc_last_poll,&S->mdc_trace.max_poll_gap);
+    mdc_sample_sync();
+    S->mdc_observed|=MDC_SEEN_POLL|((RXDRV[0]&1)<<1)|(status&1);
+    if (old!=S->mdc_observed) logging_refresh();
   }
   return status;
 }
@@ -968,7 +1185,7 @@ __attribute__((minsize,noinline)) static u8 mdc_decode(void){
      from the final sync bit. Undo the interleave for the six CRC bytes. */
   u32 bit=1;
   for (u32 i=0;i<16*MDC_FRAME_WORDS;i++){
-    u32 word=S->mdc_fifo[i/16]^invert;
+    u32 word=S->mdc_trace.fifo[i/16]^invert;
     bit^=(word>>((i&8)|(7-i%8)))&1u;
     u32 j=(i%16)*7+i/16;
     if (j<8*sizeof(fields)) fields[j/8]|=(u8)(bit<<(j%8));
@@ -989,8 +1206,26 @@ __attribute__((minsize,noinline)) static u8 mdc_decode(void){
   return LOG_MDC_ID;
 }
 
-/* Acknowledge before reading the BK4819 vector when MDC is active. Return
-   the stock 16-bit vector unchanged, with bit 16 marking an MDC event. */
+__attribute__((minsize)) static void mdc_receive(u32 flags){
+  if (!S->mdc_receiving){
+    u32 status=bk_read(0x0b);
+    if (!(flags&MDC_SYNC) && (S->mdc_latch || !(status&0xc0))) return;
+    mdc_begin(status,flags&MDC_SYNC? MDC_FROM_IRQ : MDC_FROM_FINISHED);
+  }
+  S->mdc_trace.vector|=(u16)flags;
+  if (!(flags&MDC_FINISHED)) return;
+  /* A 14-byte MDC block fits in the eight-word RX FIFO. Wait for the
+     complete block so a coalesced almost-full interrupt cannot lose words. */
+  S->mdc_trace.first_word=RTOS_TICKS;
+  for (u32 i=0;i<MDC_FRAME_WORDS;i++) S->mdc_trace.fifo[i]=(u16)bk_read(0x5f);
+  S->mdc_trace.words=MDC_FRAME_WORDS;
+  S->mdc_trace.frame=RTOS_TICKS;
+  if (S->mdc_frames<255) S->mdc_frames++;
+  mdc_restart();
+  u8 event=mdc_decode();
+  log_event(event,event==LOG_MDC_ID? S->mdc_id : 0);
+}
+
 __attribute__((minsize)) u32 mdc_flags(u32 reg){
   if (S->magic!=SMAGIC || !S->mdc_armed){
     u32 flags=bk_read(reg);
@@ -999,20 +1234,9 @@ __attribute__((minsize)) u32 mdc_flags(u32 reg){
   }
   bk_write(reg,0);
   u32 flags=bk_read(reg);
-  if ((flags&MDC_IRQS) && !S->mdc_receiving) mdc_begin(bk_read(0x0b));
-  if (flags&(MDC_FIFO|MDC_FINISHED)){
-    u32 end=flags&MDC_FINISHED? MDC_FRAME_WORDS : S->mdc_words+MDC_FIFO_THRESHOLD;
-    if (end>MDC_FRAME_WORDS) end=MDC_FRAME_WORDS;
-    while (S->mdc_words<end) S->mdc_fifo[S->mdc_words++]=(u16)bk_read(0x5f);
-    if (S->mdc_words==MDC_FRAME_WORDS){
-      if (S->mdc_frames<255) S->mdc_frames++;
-      u8 event=mdc_decode();
-      mdc_release();
-      mdc_rearm();
-      log_event(event,event==LOG_MDC_ID? S->mdc_id : 0);
-    }
-  }
-  return flags|((flags&MDC_IRQS)? 0x10000u : 0);
+  if (!(flags&MDC_IRQS)) return flags;
+  mdc_receive(flags);
+  return flags|0x10000u;
 }
 
 static int mdc_visible(void){
@@ -1071,7 +1295,7 @@ void hf_hook(u32 hz){
     S->tn_kind=S->tn_rxt=S->tn_hold=0;
 #ifdef TEMPEST_CUSTOM_THEME
     S->mdc_valid=0;
-    if (S->mdc_receiving){ mdc_release(); mdc_rearm(); }
+    mdc_release();
 #endif
     S->home=hz; S->quiet=0; S->settle=2;
   }
@@ -1084,6 +1308,9 @@ static void retune(u32 hz){
   bk_write(0x30,*(volatile u16*)(RXDRV+0x10));
 }
 
+#ifdef TEMPEST_CUSTOM_THEME
+__attribute__((noinline))
+#endif
 static int npts(void){ u32 h=CFG.half_points; if (h>(NMAX-1)/2) h=(NMAX-1)/2; if(h<1)h=1; return (int)h; }
 
 /* D009 waterfall: history of quantised sweeps (level 0..7 per bar), ring of WF_ROWS rows of NMAX bytes in
@@ -1173,6 +1400,11 @@ void scope_tick_even(u8 *r){
 }
 
 static void rx_panels(int force);
+#ifdef TEMPEST_CUSTOM_THEME
+extern u32 GO_HOME(u32,u32,u32,u32);
+#else
+#define GO_HOME          FN(0x14fd8,u32(*)(u32,u32,u32,u32))
+#endif
 static void main_rebuild(void);
 
 static char *utoa_(u32 v,char*p);
@@ -1302,13 +1534,19 @@ void scope_tick(u8 *r){
 #endif
 #ifdef TEMPEST_CUSTOM_THEME
   S->custom_scan_radio=(u32)r;
+  if (S->mdc_awake_now && mdc_rx_allowed(r)) mdc_sample_sync();
 #endif
   if (!CFG.enable) return;
   S->tick++;
   if (S->nohop<255) S->nohop++;
   int tx = (r[0xd]==1);
   { u8 *ch=*(u8**)(r+0x144); S->corr = !ch ? -7 : ((ch[0xf]&3)==3 ? -19 : -25); }
-  { u8 rx = !tx && (RXDRV[0]&1); if (rx!=S->rx){ S->rx=rx; S->dirty=1; S->tick=0; } }
+  u8 rx=!tx && (RXDRV[0]&1);
+#ifdef TEMPEST_CUSTOM_THEME
+  /* The BK carrier flag can rise before a coded scan channel opens audio. */
+  if (r[0xc]==3) rx=r[0xd]==3 || r[0xd]==4;
+#endif
+  if (rx!=S->rx){ S->rx=rx; S->dirty=1; S->tick=0; }
   if (S->rebuild){ S->rebuild=0; main_rebuild(); }
   if (S->mkhold && !--S->mkhold) S->wfnew=1;   /* D010: manual marker released after ~5 s */
   int haswin = S->hw_scope || S->hw_meter;
@@ -1466,9 +1704,21 @@ __attribute__((noinline)) u32 th_map(u32 c,int bgp){
   }
   return (o&~TH_SIGM)|TH_SIG;
 }
+#ifdef TEMPEST_CUSTOM_THEME
+extern void TH_SETCOLOR(u32);
+#else
 #define TH_SETCOLOR FN(0x55008,void(*)(u32))
+#endif
+#ifdef TEMPEST_CUSTOM_THEME
+extern void TH_SETBK(u32);
+#else
 #define TH_SETBK    FN(0x54f50,void(*)(u32))
+#endif
+#ifdef TEMPEST_CUSTOM_THEME
+extern u32 TH_C2I(u32);
+#else
 #define TH_C2I      FN(0x45728,u32(*)(u32))
+#endif
 void th_setcolor(u32 c){ TH_SETCOLOR(th_map(c,0)); }
 void th_setbk(u32 c){ TH_SETBK(th_map(c,1)); }
 u32 th_pal(u32 c){ return TH_C2I(th_map(c,0)); }       /* 0x45c50: bitmap palette entry -> index */
@@ -1496,6 +1746,10 @@ static u32 TRAW(u32 c){ return S->theme? (c&0xFFFFFFu)|0xFD000000u : c; }  /* fi
 #define C_RX    0xFF00A000u
 
 typedef struct { s16 x0,y0,x1,y1; } rect_t;
+/* Share the rectangle wrapper across the skin to leave room in the flash cave. */
+#ifdef TEMPEST_CUSTOM_THEME
+__attribute__((noinline))
+#endif
 static void fill(u32 c,int x0,int y0,int x1,int y1){ if(x1<x0||y1<y0)return; GUI_SetColor(c); GUI_FillRect(x0,y0,x1,y1); }
 #ifdef TEMPEST_CUSTOM_THEME
 /* The fixed Tahoma build reserves more flash for the detailed layouts. */
@@ -1571,7 +1825,8 @@ static void lcars_block(u32 color,int x,int y,int right,int bottom);
 static u32 lcars_vfo_color(unsigned slot);
 
 static void lcars_menu_footer(const char *key);
-static void text(const char *s,int x0,int y0,int x1,int y1,int al);
+/* Keep the shared text wrapper out of line in the flash-constrained skin. */
+static __attribute__((noinline)) void text(const char *s,int x0,int y0,int x1,int y1,int al);
 
 #if LCARS_DETAILED
 void lcars_main_menu(u32 *m){
@@ -1612,7 +1867,7 @@ static int lcars_main_cells(const int *item){
 #endif
 
 #define STATUS_COLORS ((1u<<COLOR_STATUS_BG)|(1u<<COLOR_STATUS_FG)|(1u<<COLOR_BG))
-#define STOCK_LISTVIEW_PAINT FN(0x52b38,void(*)(u32,u8*,void*))
+extern void STOCK_LISTVIEW_PAINT(u32,u8*,void*);
 void custom_listview_paint(u32 window,u8 *list,void *message){
   if (!lcars_active()){
     STOCK_LISTVIEW_PAINT(window,list,message);
@@ -1643,10 +1898,10 @@ void custom_listview_paint(u32 window,u8 *list,void *message){
   ink[1]=ink1; ink[2]=ink2;
 }
 
-#define STOCK_STATUS_CB FN(0x1beaa,void(*)(void*))
-#define STOCK_BUTTON_PAINT FN(0x52a24,void(*)(u32,void*))
-#define STOCK_TEXT_PAINT FN(0x53e08,void(*)(u32))
-#define STOCK_BITMAP24 FN(0x4e1c8,void(*)(int,int,int,int,const u8*,const void*,int,int))
+extern void STOCK_STATUS_CB(void*);
+extern void STOCK_BUTTON_PAINT(u32,void*);
+extern void STOCK_TEXT_PAINT(u32);
+extern void STOCK_BITMAP24(int,int,int,int,const u8*,const void*,int,int);
 static int custom_status_colors(void){
   return S->magic==SMAGIC && (theme_palette() ||
     (custom_active() && (active_palette_overrides()&STATUS_COLORS)));
@@ -1742,9 +1997,7 @@ void custom_status_text(u32 h){
 #endif
 static void text(const char*s,int x0,int y0,int x1,int y1,int al){ rect_t r={x0,y0,x1,y1}; GUI_DispStrRect(s,&r,al,0); }
 #ifdef TEMPEST_CUSTOM_THEME
-#define STOCK_TEXT_DRAW FN(0x4138c,void(*)(const char*,const rect_t*,int,int,int))
-#define GUI_CharWidth FN(0x41d10,int(*)(u32))
-#define GUI_NextChar FN(0x43010,u32(*)(const char**))
+extern void STOCK_TEXT_DRAW(const char*,const rect_t*,int,int,int);
 #define FONT_NAME24 ((const u8*)0x6edc0u)
 #define FONT_NAME20 ((const u8*)0x6ca78u)
 typedef struct { u8 width, advance, stride, pad; const u8 *pixels; } name_glyph_t;
@@ -1857,6 +2110,9 @@ void custom_vfo_name_draw(const char *name,const rect_t *r,int align,int wrap,in
 #endif
 static char *utoa_(u32 v,char*p){ char t[12];int n=0; do{t[n++]='0'+v%10;v/=10;}while(v); while(n)*p++=t[--n]; *p=0; return p; }
 
+#ifdef TEMPEST_CUSTOM_THEME
+__attribute__((noinline))
+#endif
 static int dbm_x(s32 d,int w){ /* S-meter: S1(-141) .. S9+40(-53) */
   s32 v=d+141; if(v<0)v=0; if(v>88)v=88; return (int)(v*w/88);
 }
@@ -1877,6 +2133,11 @@ static u32 panel_bg(void){
 }
 static u32 th_mix(u32 bg,u32 fg);
 static u32 lum(u32 c){ return ((c>>16)&255)*3+((c>>8)&255)*6+(c&255); }   /* 0..2550 */
+#ifdef TEMPEST_CUSTOM_THEME
+u32 custom_radio_ink(void){
+  return lum(th_map(0xFFFFFFFFu,1))<1200? 0xFDFFFFFFu : 0;
+}
+#endif
 static u32 mix(u32 a,u32 b){ /* 3/4 a + 1/4 b */
   u32 r=0xFF000000u; for (int s=0;s<24;s+=8){ u32 x=((a>>s)&255)*3+((b>>s)&255); r|=((x/4)&255)<<s; } return r; }
 /* D020: empty meter bar = mix of the themed background and text colours */
@@ -2184,18 +2445,13 @@ void dlg_hook(wmmsg_t *m){
       S->hw_scope=WM_CreateChild(0,85,160,27,m->hWin,3,(void*)cb_win,0);
   }
   if (lay!=1) S->wf=0;                         /* D034: waterfall only in the single-VFO view */
+#ifndef TEMPEST_CUSTOM_THEME
   { u32 t=*(volatile u32*)0x1fff94a0;          /* D036: xTickCount; lower than at the last init = the radio restarted */
     if (t<S->boot_t){
       S->wf=0; S->mkhold=0;   /* RAM state survives a reset */
-#ifdef TEMPEST_DMR_CAPTURE
-      S->dmr_rx_filters=0;
-#endif
-#ifdef TEMPEST_CUSTOM_THEME
-      S->log_next=S->log_count=0;
-      S->mdc_syncs=S->mdc_frames=S->mdc_ids=S->mdc_setup=0;
-#endif
     }
     S->boot_t=t; }
+#endif
   if (S->hw_meter) wf_show();                  /* D009: waterfall page if it was on */
 #ifdef TEMPEST_CUSTOM_THEME
   S->hw_activity=0;
@@ -2216,8 +2472,84 @@ void popup_hook(u32 a0,u32 a1,u32 a2,u32 a3,u32 a4){
 /* D009: waterfall window over the panels of the main screen (opaque, so the stock widgets under it are
    not drawn); deleted again when the waterfall is turned off.  Keys stay with the stock main screen, so
    Up/Down/knob tune as usual and the waterfall follows (recentre). */
-#define WM_DeleteWin FN(0x4a15c,void(*)(u32))     /* deferred delete, as GUI_EndDialog uses it */
 #ifdef TEMPEST_CUSTOM_THEME
+static void shutdown_paint(wmmsg_t *m){
+  if (m->MsgId!=0x0f){
+    if (m->MsgId==0x0b && S->shutdown_window==m->hWin) S->shutdown_window=0;
+    WM_DefaultProc(m);
+    return;
+  }
+  /* Coverage captured from the approved 160x128 mockup. Each edge byte
+     encodes the first solid pixel and the number of partial pixels. */
+  static const u8 outer[]={
+    0x21,0x21,0x21,0x21,0x21,0x21,0x22,0x22,0x22,0x23,0x23,0x44,
+    0x24,0x45,0x25,0x46,0x47,0x27,0x28,0x49,0x4a,0x4b,0x4c,0x4e,
+    0x4f,0x71,0x73,0x75,0x78,0xde,
+  };
+  static const u8 inner[]={
+    0x00,0x00,0x00,0x00,0x10,0x10,0x10,0x10,0x11,0x11,0x21,0x22,
+    0x23,0x24,0x25,0x36,0x49,
+  };
+  static const u8 coverage[]={
+    0xdf,0xcf,0xaf,0x88,0x54,0x14,0x1c,0x38,0xd7,0x74,0x90,0xbb,
+    0x3c,0x24,0xdb,0x9f,0x74,0xfb,0x30,0xef,0x10,0xd3,0x0c,0x80,
+    0xaf,0x04,0xef,0x10,0xaf,0x0c,0x68,0xd3,0x30,0xc7,0x04,0xfb,
+    0x9f,0x24,0xf3,0x28,0xbb,0x74,0x38,0x14,0x60,0x90,0xab,0x04,
+    0xc3,0x04,0xab,0x04,0x90,0x04,0xf3,0x60,0xc7,0x28,0xef,0x68,
+    0x04,0xef,0x80,0x10,0xdb,0x74,0x10,0xd7,0x90,0x3c,0xdf,0xcf,
+    0xaf,0x88,0x54,0x1c,
+  };
+  static const u8 blocks[][5]={
+    {0,0,21,17,3}, {0,21,21,32,2}, {0,36,21,97,1},
+    {72,115,101,127,2}, {105,115,138,127,0}, {142,115,159,127,3}
+  };
+  fill(LCARS_BLACK,0,0,159,127);
+  for (u32 i=0;i<sizeof(blocks)/sizeof(blocks[0]);i++){
+    const u8 *block=blocks[i];
+    fill(block[4]==3? LCARS_CORAL : LCARS_BAND[block[4]],block[0],block[1],block[2],block[3]);
+  }
+  const u8 *edge=coverage;
+  for (int i=0;i<(int)sizeof(outer);i++){
+    int y=98+i, left=outer[i]&31, right=i<(int)sizeof(inner)? 21+(inner[i]&15) : 68;
+    fill(LCARS_LAVENDER,left,y,right,y);
+    for (int n=outer[i]>>5;n;n--){
+      --left;
+      fill(lcars_edge(LCARS_LAVENDER,*edge++),left,y,left,y);
+    }
+    if (i<(int)sizeof(inner)){
+      for (int n=inner[i]>>4;n;n--){
+        ++right;
+        fill(lcars_edge(LCARS_LAVENDER,*edge++),right,y,right,y);
+      }
+    }
+  }
+  GUI_SetColor(LCARS_AMBER);
+  GUI_SetFont(FONT_NAME24); GUI_SetTextMode(2);
+  text("POWER OFF",36,47,159,70,0);
+}
+
+/* Only the power-off call site uses this window. Stock still owns the
+   shutdown countdown and hardware power-off call. */
+extern void stock_shutdown_open(u32,u32,const char*,const char*);
+extern void stock_shutdown_close(void);
+
+void lcars_shutdown_open(u32 target,u32 delay,const char *title,const char *body){
+  if (lcars_active()){
+    if (!S->shutdown_window)
+      S->shutdown_window=WM_CreateChild(0,0,160,128,0,2,(void*)shutdown_paint,0);
+    if (S->shutdown_window) return;
+  }
+  stock_shutdown_open(target,delay,title,body);
+}
+
+void lcars_shutdown_close(void){
+  u32 window=S->shutdown_window;
+  if (window){
+    S->shutdown_window=0;
+    WM_DeleteWin(window);
+  } else stock_shutdown_close();
+}
+
 static int activity_wanted(void){
   return custom_active() && (S->custom_display&DISPLAY_TAKEOVER) && S->hdlg &&
          (S->rx || S->txon) && (!lcars_active() || S->layout==1 || (LCARS_DETAILED && !S->txon));
@@ -2414,8 +2746,16 @@ static void scope_set_off(u8 off){
 }
 
 /* ---------------- receiving panel turns green (2- and 3-VFO views) -------------------------------- */
+#ifdef TEMPEST_CUSTOM_THEME
+extern void WIN_SetBkColor(u32,u32);
+#else
 #define WIN_SetBkColor   FN(0x44f0e,void(*)(u32,u32))
+#endif
+#ifdef TEMPEST_CUSTOM_THEME
+extern void TEXT_SetColor(u32,u32);
+#else
 #define TEXT_SetColor    FN(0x48756,void(*)(u32,u32))
+#endif
 #define PANEL_IDS ((const u32*)0x5a25c)       /* 13 widget groups x 3 panel slots (stock fill's id table) */
 #define C_PSEL  0xFF0000FFu                   /* stock: selected panel blue, white text; others white, black text */
 #define C_TXP   0xFFC80000u                   /* D003: transmitting panel red, white text */
@@ -2496,8 +2836,16 @@ __attribute__((minsize)) static void rx_panels(int force){
 }
 /* wrappers for the stock panel fill (0x19148) and background (0x1925c) calls: they repaint the panels
    in stock colours, so the receiving panel is made green again right after */
+#ifdef TEMPEST_CUSTOM_THEME
+extern void PANEL_FILL(u32,u32,u32,u32,u32);
+#else
 #define PANEL_FILL FN(0x19148,void(*)(u32,u32,u32,u32,u32))
+#endif
+#ifdef TEMPEST_CUSTOM_THEME
+extern void PANEL_BG(u32,u32,u32);
+#else
 #define PANEL_BG   FN(0x1925c,void(*)(u32,u32,u32))
+#endif
 #ifdef TEMPEST_CUSTOM_THEME
 static void repaint_custom_vfos(void){
   if (!custom_active() || !(active_palette_overrides()&COLOR_VFO_OVERRIDES) || S->layout<1 || S->layout>3) return;
@@ -2531,7 +2879,6 @@ static const u8 T3BIG[13][4]={{0,0,160,32},{2,22,60,10},{94,14,54,10},{2,1,40,10
 static const u8 T2BIG[13][2]={{0,39},{28,10},{28,10},{1,10},{1,10},{10,18},{1,10},{1,10},{1,10},{1,10},{1,10},{28,10},{28,10}};
 /* D044: 2-VFO cards with the soft-key bar hidden: 48 px (y16..64, 64..112), same widget order as T2BIG */
 static const u8 T2HID[13][2]={{0,48},{35,10},{35,10},{2,10},{2,10},{14,18},{2,10},{2,10},{2,10},{2,10},{2,10},{35,10},{35,10}};
-#define GUI_CreateDialogBox3 FN(0x40c80,u32(*)(const void*,int,void*,u32,int,int))
 __attribute__((minsize)) u32 tpl3_create(const u8 *tpl,int n,void *cb,u32 parent,int x0,int y0){
   st_init(); scope_load();
   /* D014: 3-VFO (n==44) + scope off: the three cards grow to 26 px each and fill the area evenly
@@ -2581,7 +2928,7 @@ __attribute__((minsize)) u32 tpl3_create(const u8 *tpl,int n,void *cb,u32 parent
     for (int c=0;c+1<nc;c++){ s16 *r=(s16*)(T3RAM+(2+13*c)*28+10), *q=(s16*)(T3RAM+(15+13*c)*28+10);
       if (q[1]==r[1]+r[3]) r[3]++; }
   }
-  return GUI_CreateDialogBox3(tpl,n,cb,parent,x0,y0);
+  return GUI_CreateDialogBox(tpl,n,cb,parent,x0,y0);
 }
 /* D044: every dialog goes through GUI_CreateDialogBox (0x40c80, entry hooked by dlgc_glue), which calls this
    first.  With the soft-key bar hidden, a RAM copy of the template is returned with the bar (HEADER widgets
@@ -2770,7 +3117,7 @@ __attribute__((minsize)) const u8 *sk_tpl(const u8 *tpl,int n){
 #ifdef TEMPEST_CUSTOM_THEME
   /* Stock menus use the same title widget on both full and short
      dialogs. Some lists have no soft-key widget in their own template. */
-  if (LCARS_DETAILED && lcars_active() && !((const s16*)(t+10))[1] &&
+  if (lcars_active() && !((const s16*)(t+10))[1] &&
       *(const u32*)(t+28)==HDR_CREATE && *(const u16*)(t+36)==0x85a){
     if (t!=SKRAM) for (int i=0;i<n*28;i++) SKRAM[i]=t[i];
     s16 *title=(s16*)(SKRAM+28+10);
@@ -2778,7 +3125,7 @@ __attribute__((minsize)) const u8 *sk_tpl(const u8 *tpl,int n){
     if (n>2){
       s16 *list=title+14;
       u32 kind=*(const u32*)(t+56);
-      if ((u32)tpl==0x59c58u || ((u32)tpl==BS_TPL && S->pg_which==2)){
+      if (LCARS_DETAILED && ((u32)tpl==0x59c58u || ((u32)tpl==BS_TPL && S->pg_which==2))){
         list[14]=160;
         list[0]=0; list[1]=27; list[2]=160; list[3]=78;
       } else if (kind==LB_CREATE || kind==0x47687u){
@@ -2809,9 +3156,6 @@ __attribute__((minsize)) const u8 *sk_tpl(const u8 *tpl,int n){
   }
   return SKRAM;
 }
-#define WM_GetClient0 FN(0x4939e,u32(*)(u32))
-#define WM_SendMsg0   FN(0x49c4a,void(*)(u32,u32))
-#define GO_HOME0      FN(0x14fd8,u32(*)(u32,u32,u32,u32))
 __attribute__((minsize)) static void main_rebuild(void){
   u32 h=*(volatile u32*)(MAINDLG+4), ctx=*(volatile u32*)(MAINDLG+8);
 #ifdef TEMPEST_CUSTOM_THEME
@@ -2819,33 +3163,34 @@ __attribute__((minsize)) static void main_rebuild(void){
 #else
   if (!h || !ctx || (MAINDLG[0]<2 && !S->sk_hide) || !S->hdlg) return;
 #endif
-  WM_SendMsg0(WM_GetClient0(h),0x400);     /* stock close of the main screen (0x14820) */
-  GO_HOME0(ctx,0,3,0);                       /* standby re-open: new main screen with the new layout */
+  WM_SendMsg(WM_GetClient(h),0x400);     /* stock close of the main screen (0x14820) */
+  GO_HOME(ctx,0,3,0);                       /* standby re-open: new main screen with the new layout */
 }
 
 /* ---------------- Radio Setting -> 15 "Band Scope" (one list, stock Battery Display page style) ----- */
-#define GUI_CreateDialogBox FN(0x40c80,u32(*)(const void*,int,void*,u32,int,int))
-#define WM_GetDesktop    FN(0x493b4,u32(*)(void))
-#define WM_GetClient     FN(0x4939e,u32(*)(u32))   /* WM_GetClientWindow(hWin): sends WM_GET_CLIENT_WINDOW (0x17) */
-#define WM_SendMsg       FN(0x49c4a,void(*)(u32,u32))
-#define GUI_EndDialog    FN(0x41a00,void(*)(u32,int))
-#define HDR_SetTextColor FN(0x45110,void(*)(u32,u32))
-#define HDR_SetFont      FN(0x44f58,void(*)(u32,const void*))
-#define HDR_AddItem      FN(0x44ad0,void(*)(u32,int,const char*,int))
 #ifdef TEMPEST_CUSTOM_THEME
 #define HDR_SetItemText  FN(0x44fc4,void(*)(u32,int,const char*))
 #endif
+#ifdef TEMPEST_CUSTOM_THEME
+extern void LB_SetSpacing(u32,int);
+#else
 #define LB_SetSpacing    FN(0x4791a,void(*)(u32,int))
+#endif
+#ifdef TEMPEST_CUSTOM_THEME
+extern void LB_SetFont(u32,const void*);
+#else
 #define LB_SetFont       FN(0x478e4,void(*)(u32,const void*))
+#endif
+#ifdef TEMPEST_CUSTOM_THEME
+extern void LB_Insert(u32,const char*,int);
+#else
 #define LB_Insert        FN(0x47948,void(*)(u32,const char*,int))
-#define LB_SetSel        FN(0x479f8,void(*)(u32,int))
-#define GO_HOME          FN(0x14fd8,u32(*)(u32,u32,u32,u32))
+#endif
 #define TPL_LIST ((const void*)0x5cef0)       /* stock Battery Display template: window, header, listbox, soft keys */
 
 /* the tag is a small transparent child of the main dialog, placed over the panel's top row from the
    panel's power widget (0x81b + slot: single y16 h16, 2/3 VFOs h10, any card size) at x92..145.
    Re-created only when the slot changes; repainted when the text changes. */
-#define WM_DeleteWin2 FN(0x4a15c,void(*)(u32))
 static void tag_cb(wmmsg_t *m);
 /* D031: two tags share this code: k=0 tone (x92..145, panel top row), k=1 narrow/wide
    (1/2 VFOs: freq row x110..145 left of the stock W/N letter; 3 VFOs: top row x58..89, left of the tone tag) */
@@ -2865,7 +3210,7 @@ static int tag_text(int k,char *b){ return k? bw_label(b) : tone_label(b); }
 #define tag_warn(k) ((k) && bw_warn())
 #endif
 static u8 str_sig(const char *b,int x){ u32 h=7u+(u32)x; while (*b) h=h*31u+(u8)*b++; return (u8)(h^(h>>8)^(h>>16))|1; }
-static void tag_drop(int k){ u32 *hw= k? &S->hw_bw : &S->hw_tag; if (*hw){ u32 h=*hw; *hw=0; WM_DeleteWin2(h); } if (k) S->bw_slot=0xff; else S->tag_slot=0xff; }
+static void tag_drop(int k){ u32 *hw= k? &S->hw_bw : &S->hw_tag; if (*hw){ u32 h=*hw; *hw=0; WM_DeleteWin(h); } if (k) S->bw_slot=0xff; else S->tag_slot=0xff; }
 static int win_rect(u32 h,s16 *r){ u8 *p=ALLOC_LockH(h); if (!p) return 0; for (int i=0;i<4;i++) r[i]=((s16*)p)[i]; ALLOC_UnlockH(&p); return 1; }
 #ifdef TEMPEST_CUSTOM_THEME
 static u32 card_canvas(void){
@@ -2930,12 +3275,13 @@ void custom_card_paint(u32 h,void (*stock_paint)(u32)){
   int right=r[2]-r[0], bottom=r[3]-r[1];
   unsigned id=*(const u16*)(win+0x30), slot=id-0x85bu;
   u32 parent=*(const u32*)(win+0x18), paper=*(const u32*)(win+0x38);
-  u32 items=LCARS_DETAILED && lcars && id==0x85a && r[1]==0 && bottom==23? *(u32*)(win+0x4c) : 0;
+  u32 items=lcars && id==0x85a && bottom==23? *(u32*)(win+0x4c) : 0;
   ALLOC_UnlockH(&win);
   if (items){
     u8 *item=FN(0x40922,u8*(*)(u32,u32))(items,0);
     if (item){
-      lcars_menu_title((const char*)item+12);
+      const char *title=(const char*)item+12;
+      lcars_menu_title(rd32(item+12)==0x756e654d && !title[4]? "MENU" : title);
       ALLOC_UnlockH(&item);
       return;
     }
@@ -2967,6 +3313,17 @@ void custom_card_paint(u32 h,void (*stock_paint)(u32)){
   if (theme_palette()==2) fill(paper>>24==0xfd? paper : TBG(paper),0,0,right,bottom);
   else stock_paint(h);
   paint_card_corners(right,bottom);
+}
+
+/* HEADER_SetFont recomputes the height from the stock font and frame.
+   Preserve the space arranged by sk_tpl for the LCARS title. */
+void custom_header_resize(u32 h,int height){
+  if (lcars_active()){
+    u8 *win=ALLOC_LockH(h);
+    if (*(const u16*)(win+0x30)==0x85a) height=24;
+    ALLOC_UnlockH(&win);
+  }
+  FN(0x44f96,void(*)(u32,int))(h,height);
 }
 #endif
 static void tag_one(int k,u8 slot){
@@ -3200,7 +3557,11 @@ static const char *pg_txt(int i){
 #endif
   return S->pg_which==4? SK_TXT[i] : S->pg_which==3? PD_TXT[i] : S->pg_which==2? TH_TXT[i] : S->pg_which? PP_TXT[i] : BS_TXT[i];
 }
+#ifdef TEMPEST_CUSTOM_THEME
+extern int GUI_Exec(void);
+#else
 #define GUI_Exec    FN(0x41a24,int(*)(void))     /* stock: paint every invalid window now */
+#endif
 /* Theme code in EEPROM 0xFC. The lower five bits store other settings. */
 __attribute__((minsize)) static void th_apply(u8 row){
 #ifdef TEMPEST_CUSTOM_THEME
@@ -3332,7 +3693,15 @@ static void paint_logging(void){
   GUI_SetFont(FONT10);
   GUI_SetColor(C_FG);
   u8 count=S->log_count, next=S->log_next;
-  if (!count) text("No events yet",5,35,134,48,0);
+  if (!count){
+    char trace[]="Poll0 RX0 IRQ0 Sync0";
+    u8 seen=S->mdc_observed;
+    trace[4]+=!!(seen&MDC_SEEN_POLL);
+    trace[8]+=!!(seen&MDC_SEEN_RX);
+    trace[13]+=!!(seen&MDC_SEEN_IRQ);
+    trace[19]+=!!(seen&MDC_SEEN_SYNC);
+    text(trace,5,35,134,48,0);
+  }
   for (int row=0;row<LOG_VISIBLE && S->pg_val+row<count;row++){
     u32 index=(next+LOG_CAPACITY-1-S->pg_val-row)%LOG_CAPACITY;
     radio_event_t event=S->events[index];
@@ -3437,6 +3806,7 @@ __attribute__((minsize)) static void bs_hdr_cb(wmmsg_t *m){
   text("Span",23,0,146,7,0); text("Step",23,0,146,7,1);
 }
 #ifdef TEMPEST_CUSTOM_THEME
+__attribute__((noinline))
 static const char *theme_softkey(void){
   return S->pg_val==THEME_LOGGING_ROW? "Open" : S->pg_val==S->theme? "Customize" : "Select";
 }
@@ -3571,7 +3941,13 @@ __attribute__((minsize)) static u32 bs_key(u32 ctx){
         WM_SendMsg(WM_GetClient(S->pg_hwin),0x401);
         pg_module(ctx,0,3,PAGE_CUSTOM);
       } else {
+        int lcars=lcars_active();
         th_apply(S->pg_val);
+        if (lcars!=lcars_active()){
+          WM_SendMsg(WM_GetClient(S->pg_hwin),0x401);
+          pg_module(ctx,0,3,2);
+          return 1;
+        }
         update_theme_softkey(S->pg_client);
         WM_InvalAll(S->pg_hwin); GUI_Exec();
       }

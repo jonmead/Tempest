@@ -62,10 +62,12 @@ static const u8 WR[NRECT][4] = {{{', '.join('{%d,%d,%d,%d}' % r for r in WR)}}};
 static const char VER[] = "{VER}";
 #define VER_Y 118
 '''
-open(os.path.join(HERE, 'logo_data.h'), 'w').write(hdr)
 
 # ---- compile + link at ORG -------------------------------------------------------------------
-T = tempfile.mkdtemp()
+build = tempfile.TemporaryDirectory(prefix='tempest-logo-')
+T = build.name
+with open(os.path.join(T, 'logo_data.h'), 'w') as header:
+    header.write(hdr)
 F = '--target=armv7em-none-eabi -mcpu=cortex-m4 -mthumb -mfloat-abi=soft -Oz -ffreestanding -fno-builtin -nostdlib -Wall -fno-common -fno-jump-tables'.split()
 if args.scope_symbols:
     with open(args.scope_symbols) as symbols:
@@ -74,7 +76,7 @@ if args.scope_symbols:
     if boot_selector is not None:
         assert 0x73364 <= boot_selector < ORG
         F.append(f'-DLCARS_BOOT_SELECTOR={boot_selector:#x}')
-subprocess.check_call(['clang', *F, '-c', os.path.join(HERE, 'logo.c'), '-o', T + '/logo.o'])
+subprocess.check_call(['clang', *F, '-I', T, '-c', os.path.join(HERE, 'logo.c'), '-o', T + '/logo.o'])
 open(T + '/l.ld', 'w').write('MEMORY { C (rx) : ORIGIN = %#x, LENGTH = 0x4000 }\nSECTIONS { .text : { *(.text.start) *(.text*) *(.rodata*) } > C\n'
                               '  .data : { *(.data*) *(.bss*) *(COMMON) } > C\n  /DISCARD/ : { *(.ARM.*) *(.comment) } }\n' % ORG)
 subprocess.check_call(['ld.lld', '-e', 'logo_draw', '-T', T + '/l.ld', T + '/logo.o', '-o', T + '/logo.elf'])

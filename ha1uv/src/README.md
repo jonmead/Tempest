@@ -24,35 +24,61 @@ cd ha1uv/src
 ./build.sh /path/to/HA1UV_V1.01.14.002_20260422.bin out --test   # also runs the emulator checks
 ```
 
-The script checks the stock file, builds each stage, and stops unless the result has the released
-sha256 `357aba015e97891c0e777cdf21c5e3819e7b5d688bfb7cf659865257ae3e082f`. With `--test` it also runs
-the checks in `verify_*.py`, which execute the patched code in the Unicorn CPU emulator (about a minute).
+The script checks the stock file, builds each stage, and verifies the default image against the released
+SHA-256 `357aba015e97891c0e777cdf21c5e3819e7b5d688bfb7cf659865257ae3e082f`. The source build
+requires matching compiler output to reproduce those exact bytes. The web flasher verifies the
+published bytes using its embedded release patch. With `--test`, the script runs the patched
+code through the Unicorn CPU emulator.
 
 The built `.bin` contains Retevis firmware, so keep it to yourself; share the source or a patch instead.
 To flash it, use the web flasher on the stock file (it builds the same image), or any YMODEM tool
 with the radio in update mode (hold PTT + SK1 at power on).
 
-## DMR receive-audio bench build
+## Current LCARS build
 
-`TEMPEST_DMR_CAPTURE=1 ./build.sh /path/to/HA1UV_V1.01.14.002_20260422.bin out --test`
-produces `HA1UV_Tempest_DMR_Capture.bin`. Use a single VFO with Band Scope off and
-tune to an active, unencrypted conventional DMR channel in narrow FM with RX PL/DPL
-off. Turn on Monitor (long press SK2 with the default single-VFO mapping). This
-bypasses the BK4819 receive audio filters while Monitor is active.
+Build `out/HA1UV_Tempest_LCARS.bin` with the supplied Tahoma and Keypress 3 files.
+This build includes the LCARS menu and VFO updates, MDC1200 and USB control.
+
+```sh
+TEMPEST_ARTIFACT_NAME=HA1UV_Tempest_LCARS.bin \
+TEMPEST_CUSTOM_FONT=tahoma:/path/to/Tahoma.ttf \
+TEMPEST_LCARS_KEYPRESS=/path/to/keyok3.mp3 \
+TEMPEST_USB_CONTROL=1 TEMPEST_DMR_CAPTURE=0 \
+./build.sh /path/to/HA1UV_V1.01.14.002_20260422.bin out --test
+```
+
+Install this file with the direct flasher in factory update mode. When the radio
+is running, close CHIRP and disconnect the flasher from the programming port
+before running these commands using Python with pyserial installed.
+
+```sh
+python3 tools/usb_control.py /dev/cu.usbserial-130 status
+python3 tools/usb_control.py /dev/cu.usbserial-130 next
+python3 tools/usb_control.py /dev/cu.usbserial-130 previous
+python3 tools/usb_control.py /dev/cu.usbserial-130 mdc
+```
+
+Use the serial port assigned to your cable. Status reports the selected VFO,
+frequency and RX/TX state. Next and previous queue the same short key releases
+as the Up and Down buttons. Use them from standby. The `mdc` action reads burst counters and
+the latest captured modem timeline. Use `tools/mdc_audio_probe.py` to inspect 1200/1800 Hz tone
+candidates in a 16-bit PCM WAV recording.
+
+## Paused DMR receive-audio experiment
+
+The independent `TEMPEST_DMR_CAPTURE` build option remains available for later
+testing. In that build, use a single VFO with Band Scope off and tune to an
+active, unencrypted conventional DMR channel in narrow FM with RX PL/DPL off.
+Turn on Monitor (long press SK2 with the default single-VFO mapping) to bypass
+the BK4819 receive audio filters.
 
 Record the accessory speaker output through a radio-compatible audio interface
-as a 48 kHz mono WAV. Keep the input below clipping. The programming cable
-carries serial data. To check the recording for DMR frames on a computer with
-FFmpeg and DSDcc installed, run:
+as a 48 kHz mono WAV, then check for repeated sync and valid DMR frame data:
 
 ```sh
 ffmpeg -v error -i ha1uv.wav -ac 1 -ar 48000 -f s16le - |
   dsdccx -fr -T3 -i - -o /dev/null -n -M dmr-status.log
 ```
-
-Repeated sync and valid DMR frame data are the success criteria. The bench build
-outputs analog discriminator audio for the external decoder. Sound quality and
-frame recovery through the accessory jack require a physical radio test.
 
 ## How it fits together
 
@@ -164,7 +190,11 @@ theme's colors and toggles after confirmation.
   transmit power. LCARS shows the programmed receive PL or DPL in a pill
   while a channel is receiving. Live tone detection runs only when the
   effective receive tone is unset and channel scan is off. Programmed
-  receive tones still control squelch. On transmit, the view shows the
+  receive tones still control squelch. During channel scan, the stock decoder
+  handles coded channels at stock dwell. Set Start Condition to CTC/DCS in
+  the active channel scan list or VFO Scan Set to keep programmed RX tones
+  during scan. MDC resumes on uncoded scan channels
+  or when scanning ends. On transmit, the view shows the
   configured transmit tone, accounting for Talk Around and Frequency Reversal.
 - **MDC Mute** is off by default. It mutes the speaker on MDC1200 sync and
   displays a checksum-valid PTT ID for four seconds on the standard VFO

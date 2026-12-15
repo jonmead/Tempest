@@ -41,6 +41,24 @@ custom_card_paint_glue:
   mov r1, r4
   b.w custom_card_paint
 
+  .global custom_radio_indicator_glue
+  .thumb_func
+custom_radio_indicator_glue:
+  ldr ip, [r4, #8]       @ row being painted
+  cmp ip, r7            @ stock selected row
+  bne 2f
+  push {r0-r3, r4, lr}
+  bl custom_radio_ink
+  cbz r0, 1f
+  str r0, [sp, #32]      @ center mark color in the caller's third stack argument
+  mov.w r0, #0xfd000000
+  str r0, [sp, #28]      @ inner ring behind the center mark
+1:
+  pop.w {r0-r3, r4, lr}
+2:
+  ldr ip, =0x441b5       @ stock radio circle painter, with original geometry
+  bx ip
+
   .global custom_scan_status_glue
   .thumb_func
 custom_scan_status_glue:
@@ -48,6 +66,16 @@ custom_scan_status_glue:
   ldrb r1, [r4, #1]
   pop.w {r4, r5, r6, lr}
   b.w custom_scan_status
+
+  .global scan_menu_key_glue
+  .thumb_func
+scan_menu_key_glue:
+  push {r4, lr}
+  ldr ip, =0x2cead
+  blx ip
+  pop.w {r4, lr}
+  mov r4, r0             @ return the Scan Set key handler's consumed result
+  bx lr
 
   .global custom_scan_interval_glue
   .thumb_func
@@ -96,6 +124,9 @@ mdc_bk_write_glue:
   mov r1, r0
   pop.w {r0, lr}
 1:
+  .global mdc_bk_write_raw
+  .thumb_func
+mdc_bk_write_raw:
   push.w {r4, r5, r6, r7, r8, lr}  @ replay the stock bk_write entry
   ldr ip, =0x96c1
   bx ip

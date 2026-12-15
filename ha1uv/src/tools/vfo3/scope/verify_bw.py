@@ -3,10 +3,11 @@
 """D031 checks (Unicorn): narrow/wide detect (bw_tick, bw_label, W/N tag placement, waterfall info line).
 usage: verify_bw.py IMG.bin [labels.json]   (BK4819 registers faked; stock GUI calls hooked)"""
 import sys,struct,json
+import os
 from unicorn import *
 from unicorn.arm_const import *
 img=open(sys.argv[1],'rb').read(); B=0x4000
-SYM={k:int(v,16) for k,v in (l.split() for l in open(__file__.replace('verify_bw.py','scope_cave.sym')))}
+SYM={k:int(v,16) for k,v in (l.split() for l in open(os.environ.get('TEMPEST_SCOPE_SYMBOLS', __file__.replace('verify_bw.py','scope_cave.sym'))))}
 S=0x2001B000; STOP=0x7fff0; SP0=0x2001a000
 O=dict(rx=156,layout=138,txon=141,hdlg=148,hw_meter=12,hw_wf=208,rxslot=179,hlcol=203,wfnew=207,theme=219,
        tn_kind=224,tn_rxt=226,tn_val=228,hw_tag=236,tn_slot=240,tag_slot=241,
