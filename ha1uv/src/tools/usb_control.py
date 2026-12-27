@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Control the HA1UV channel and inspect its MDC receiver over USB."""
+"""Control the HA1UV channel and inspect its MDC diagnostics over USB."""
 import argparse
 import struct
 
 REQUEST = struct.Struct("<12sHBBHH4sB")
 RESPONSE = struct.Struct("<12sHBBHH4BI")
-MDC_RESPONSE = struct.Struct("<12sHBBHH7I3H2B9H2x4H")
-ACTIONS = {"status": 0, "next": 1, "previous": 2, "mdc": 3}
+MDC_RESPONSE = struct.Struct("<12sHBBHH5I4H4B4H")
+MDC_CAPTURE_HEADER = struct.Struct("<12sHBBHH")
+MDC_CAPTURE = struct.Struct("<IIHH8HHBB")
+MDC_CAPTURE_COUNT = 4
+MDC_CAPTURE_RESPONSE_SIZE = MDC_CAPTURE_HEADER.size + MDC_CAPTURE_COUNT * MDC_CAPTURE.size
+ACTIONS = {"status": 0, "next": 1, "previous": 2, "mdc": 3, "mdc-frames": 4}
 COMMAND = 0xE1
 
 
@@ -25,101 +29,108 @@ def encode(action):
     return body + crc(body) + b"\xff"
 
 
-def response_body(frame, response):
+def response_body(frame, size):
     body = frame[:-3]
-    if len(body) != response.size or frame[-3:] != crc(body) + b"\xff":
+    if len(body) != size or frame[-3:] != crc(body) + b"\xff":
         raise ValueError("No valid Tempest USB response")
     return body
 
 
 def decode(frame, action):
-    body = response_body(frame, RESPONSE)
+    body = response_body(frame, RESPONSE.size)
     header, size, command, kind, _, _, actual, result, band, state, hz = RESPONSE.unpack(body)
     if not header.startswith(b"RDTP") or (size, command, kind, actual) != (14, COMMAND, 3, action):
         raise ValueError("The response is from a different command or firmware")
     return result, band, state, hz
 
 
-def mdc_crc_ok(data):
-    value = 0
-    for byte in data[:4]:
-        value ^= byte
-        for _ in range(8):
-            value = (value >> 1) ^ (0x8408 if value & 1 else 0)
-    return (value ^ 0xffff) == (data[4] | data[5] << 8)
-
-
-def decode_mdc_words(words, negative):
-    """Recheck the captured data and try the UV-K5 reference's syndrome correction."""
-    bit = 1
-    data = bytearray(14)
-    for i in range(112):
-        word = words[i // 16] ^ (0 if negative else 0xffff)
-        bit ^= (word >> ((i & 8) | (7 - i % 8))) & 1
-        j = (i % 16) * 7 + i // 16
-        data[j // 8] |= bit << (j % 8)
-    if mdc_crc_ok(data):
-        return data, False
-
-    # Syndrome taps and correction mask from Bryantdl7's UV-K5 MDC1200 reference.
-    register = syndrome = 0
-    for i in range(7):
-        source = data[i]
-        for k in range(8):
-            register = (register << 1) | ((source >> k) & 1)
-            parity = (register ^ (register >> 2) ^ (register >> 5) ^ (register >> 6)) & 1
-            syndrome = (syndrome << 1) | (parity ^ ((data[i+7] >> k) & 1))
-            if (syndrome & 0xa6).bit_count() >= 3:
-                index = 8 * i + k - 7
-                if index >= 0:
-                    data[index // 8] ^= 1 << (index % 8)
-                syndrome ^= 0xa6
-    return (data, True) if mdc_crc_ok(data) else (None, False)
+def read_mdc(port, size=MDC_RESPONSE.size):
+    header = port.read(14)
+    if len(header) != 14 or not header.startswith(b"RDTP"):
+        raise ValueError("No valid Tempest USB response")
+    length, = struct.unpack_from("<H", header, 12)
+    if length != size - len(header):
+        raise ValueError("Expected Tempest MDC diagnostics")
+    return header + port.read(length + 3)
 
 
 def report_mdc(frame):
-    body = response_body(frame, MDC_RESPONSE)
+    body = response_body(frame, MDC_RESPONSE.size)
     values = MDC_RESPONSE.unpack(body)
     header, size, command, kind = values[:4]
     if not header.startswith(b"RDTP") or (size, command, kind) != (MDC_RESPONSE.size - 14, COMMAND, 3):
         raise ValueError("The response is from a different command or firmware")
-    ready, audio_open, sync, muted, first_word, received, restore = values[6:13]
-    vector, af_before, af_after, source, word_count = values[13:18]
-    payload = values[18:25]
-    sample_gap, poll_gap, hz, observed, counts, state = values[25:]
+    ready, audio_open, sync, muted, restored = values[6:11]
+    vector, af_before, sample_gap, poll_gap, source, blocked, prefixes, rejected, hz, observed, counts, state = values[11:]
     if not hz:
         raise ValueError("The radio did not report a clock rate")
-    print(f"MDC bursts {counts & 255} | frames {counts >> 8} | IDs {state & 255}")
+    print(f"MDC matches {counts & 255} | mutes {counts >> 8} | late {state & 255}")
     print(f"Poll {(observed >> 2) & 1} | RX {(observed >> 1) & 1} | "
           f"IRQ {observed & 1} | Sync {(observed >> 3) & 1}")
+    if observed & 0x10:
+        print(f"Frames {prefixes} | IDs {rejected}")
+    elif prefixes or rejected:
+        print(f"Sync prefixes {prefixes} | rejected suffixes {rejected}")
     print(f"Largest observed gaps: sync sample {1000 * sample_gap / hz:.1f} ms, "
           f"stock IRQ poll {1000 * poll_gap / hz:.1f} ms")
+    if observed & 0x20:
+        print(f"FIFO fallback matches {observed >> 8}")
     if not source:
-        print("No hardware sync captured yet.")
+        print("No MDC candidate captured yet.")
         return
 
-    def elapsed(tick):
-        if not tick:
+    def elapsed(tick, present):
+        if not present:
             return "—"
         delta = (tick - sync + (1 << 31)) % (1 << 32) - (1 << 31)
         return f"{1000 * delta / hz:+.1f} ms"
 
-    source_label = {1: "sync latch", 2: "sync IRQ", 3: "frame-finished IRQ"}.get(source & 0x7f, "unknown source")
-    print(f"Most recent burst: {source_label}; times relative to first observed sync")
-    for label, tick in (("RX ready", ready), ("Stock AF request", audio_open),
-                        ("Mute readback", muted), ("FIFO drain starts", first_word if word_count else 0),
-                        ("FIFO drain ends", received if word_count else 0), ("AF restore", restore)):
-        print(f"  {label:17} {elapsed(tick)}")
-    print(f"IRQ vector 0x{vector:04x} | AF mode {(af_before >> 8) & 15} → {(af_after >> 8) & 15}")
-    if word_count == len(payload):
-        print("FIFO " + " ".join(f"{word:04x}" for word in payload))
-        data, corrected = decode_mdc_words(payload, bool(source & 0x80))
-        if data is None:
-            print("Offline CRC failed after syndrome correction.")
+    source_label = {1: "sync latch", 2: "sync IRQ", 3: "coalesced sync and finish IRQ", 4: "verified sync header", 5: "first FIFO word", 6: "DOS 1200 Hz tone", 7: "DOS 1800 Hz tone"}.get(source, "unknown source")
+    print(f"Most recent burst: {source_label}; times relative to first candidate")
+    for label, tick, present in (
+        ("RX ready", ready, True), ("Stock AF request", audio_open, bool(audio_open)),
+        ("FM audio blocked", muted, bool(blocked)), ("Hold ended", restored, bool(restored) and not (state & 0x100)),
+    ):
+        print(f"  {label:17} {elapsed(tick, present)}")
+    end_reason = {
+        1: "hold elapsed", 2: "left receive mode", 3: "retuned", 4: "battery-save sleep",
+        5: "stock tone generator took over", 6: "modem configuration changed",
+        7: "replaced by a newer match",
+    }.get(state >> 10)
+    if end_reason:
+        print(f"  End reason        {end_reason}")
+    print(f"IRQ vector 0x{vector:04x} | AF mode at detection {(af_before >> 8) & 15}")
+
+
+def report_mdc_frames(frame):
+    size = MDC_CAPTURE_RESPONSE_SIZE
+    body = response_body(frame, size)
+    header, length, command, kind, _, _ = MDC_CAPTURE_HEADER.unpack_from(body)
+    if not header.startswith(b"RDTP") or (length, command, kind) != (size - 14, COMMAND, 3):
+        raise ValueError("Expected Tempest MDC frame capture")
+
+    captures = list(MDC_CAPTURE.iter_unpack(body[MDC_CAPTURE_HEADER.size:]))
+    if not any(hz for hz, *_ in captures):
+        print("No MDC frames captured since boot.")
+    for hz, tick, sequence, vector, *data in captures:
+        if not hz:
+            continue
+        words = data[:8]
+        unit_id, result, _ = data[8:]
+        if result & 1:
+            outcome = f"MDC:{unit_id:04X}" + ("" if result & 2 else "?")
+        elif result & 2:
+            outcome = "valid CRC, no recognized PTT ID"
+        elif result & 4:
+            outcome = "CRC failed"
         else:
-            correction = " after syndrome correction" if corrected else ""
-            print(f"Offline CRC valid{correction} | op 0x{data[0]:02x} | "
-                  f"arg 0x{data[1]:02x} | unit {data[2]:02X}{data[3]:02X}")
+            outcome = "no decode result"
+        if result & 8:
+            outcome += " (payload realigned)"
+        suffix = "matches expected pattern" if words[0] in (0x5866, 0xA799) else "differs from expected pattern"
+        print(f"Frame {sequence} | {hz / 1_000_000:.5f} MHz | tick {tick} | IRQ 0x{vector:04X} | {outcome}")
+        print("  FIFO " + " ".join(f"{word:04X}" for word in words))
+        print(f"  First word {words[0]:04X} {suffix}")
 
 
 def main():
@@ -137,7 +148,10 @@ def main():
             port.reset_input_buffer()
             port.write(encode(action))
             if action == ACTIONS["mdc"]:
-                report_mdc(port.read(MDC_RESPONSE.size + 3))
+                report_mdc(read_mdc(port))
+                return
+            if action == ACTIONS["mdc-frames"]:
+                report_mdc_frames(read_mdc(port, MDC_CAPTURE_RESPONSE_SIZE))
                 return
             result, band, state, hz = decode(port.read(RESPONSE.size + 3), action)
     except (OSError, ValueError) as error:

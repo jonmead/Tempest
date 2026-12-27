@@ -5,7 +5,7 @@ from struct import pack, pack_into, unpack_from
 
 from PIL import Image, ImageFont
 
-from replace_display_font import FLASH_BASE, PROPORTIONAL, ink_box
+from replace_display_font import FONTS, FLASH_BASE, PROPORTIONAL, glyphs_by_slot, ink_box
 
 # The compact labels and soft keys keep their stock bitmap faces.
 FACES = (0x6FD28, 0x6B020, 0x6CA78, 0x6EDC0)
@@ -31,12 +31,12 @@ def load_font(path, size, weight):
     return font
 
 
-def ascii_entries(stock, props):
+def ascii_table(stock, props):
     while props:
         first, last, table, props = unpack_from('<HHII', stock, props - FLASH_BASE)
         if first <= FIRST_CHAR and LAST_CHAR <= last:
             start = table - FLASH_BASE + 8 * (FIRST_CHAR - first)
-            return stock[start:start + 8 * (LAST_CHAR - FIRST_CHAR + 1)]
+            return start
     raise ValueError('Expected a proportional face with a complete ASCII table')
 
 
@@ -109,7 +109,7 @@ def pack_pixels(glyphs):
     return b''.join(runs.values())
 
 
-def build_typeface_bank(stock, path, address, *, weight=None):
+def build_typeface_bank(stock, path, address, *, weight=None, reusable=()):
     from fontTools.ttLib import TTFont
 
     with TTFont(path, lazy=True) as source:
@@ -127,7 +127,8 @@ def build_typeface_bank(stock, path, address, *, weight=None):
             raise ValueError(f'Expected a proportional face at {original:#x}')
         height = descriptor[24]
         stock_props, = unpack_from('<I', descriptor, 28)
-        entries = ascii_entries(stock, stock_props)
+        start = ascii_table(stock, stock_props)
+        entries = stock[start:start + 8 * (LAST_CHAR - FIRST_CHAR + 1)]
         width, _, stride, _, glyph = unpack_from('<4BI', entries, 8 * (ord('H') - FIRST_CHAR))
         _, top, _, baseline = ink_box(stock[glyph-FLASH_BASE:glyph-FLASH_BASE+height*stride],
                                        width, height, stride)
@@ -150,13 +151,61 @@ def build_typeface_bank(stock, path, address, *, weight=None):
         for code, (advance, pixels) in bitmaps.items():
             glyphs.append((table + 8 * (code - FIRST_CHAR), advance, pixels))
 
-    # A face still points to complete one-bit glyphs. Share identical
-    # pixel runs and the blank rows at adjacent glyph boundaries in flash.
-    atlas = pack_pixels(pixels for _, _, pixels in glyphs)
+    # A face still points to complete one-bit glyphs. Reuse exact pixel
+    # runs in the original bitmaps before packing the remaining glyphs.
+    shared = {}
+    if reusable:
+        for pixels in {pixels for _, _, pixels in glyphs}:
+            for start, block in reusable:
+                offset = block.find(pixels)
+                if offset >= 0:
+                    shared[pixels] = start + offset
+                    break
+    atlas = pack_pixels(pixels for _, _, pixels in glyphs if pixels not in shared)
     for entry, advance, pixels in glyphs:
         stride = (advance + 7) // 8
-        offset = atlas.index(pixels)
-        pack_into('<4BI', bank, entry, advance, advance, stride, 0, address + len(bank) + offset)
+        target = shared.get(pixels)
+        if target is None:
+            target = address + len(bank) + atlas.index(pixels)
+        pack_into('<4BI', bank, entry, advance, advance, stride, 0, target)
     bank.extend(atlas)
     bank.extend(bytes(-len(bank) % 4))
     return bank, len(glyphs)
+
+
+def reusable_bitmaps(stock, firmware, tables, table_size):
+    spans = sorted({(address - FLASH_BASE, address - FLASH_BASE + height * stride)
+                    for face in FONTS
+                    for _, address, _, height, stride in glyphs_by_slot(stock, face)
+                    if address >= FLASH_BASE and stride})
+    runs = []
+    for start, stop in spans:
+        if runs and start <= runs[-1][1]:
+            runs[-1] = runs[-1][0], max(stop, runs[-1][1])
+        else:
+            runs.append((start, stop))
+    return [(FLASH_BASE + start, stock[start:stop]) for start, stop in runs
+            if stock[start:stop] == firmware[start:stop] and
+            all(stop <= table or start >= table + table_size for table in tables)]
+
+
+def install_fixed_typeface(stock, firmware, path):
+    """Install the fixed face using the radio's existing ASCII tables."""
+    table_size = 8 * (LAST_CHAR - FIRST_CHAR + 1)
+    tables = [ascii_table(stock, unpack_from('<I', stock, face - FLASH_BASE + 28)[0])
+              for face in FACES]
+    tables_end = 8 + 8 * len(FACES) + (44 + table_size) * len(FACES)
+    offset = (len(firmware) + 3) & ~3
+    address = FLASH_BASE + offset - tables_end
+    bank, count = build_typeface_bank(stock, path, address,
+                                      reusable=reusable_bitmaps(stock, firmware, tables, table_size))
+    image = bytearray(firmware.ljust(offset, b'\xff'))
+    for i, start in enumerate(tables):
+        _, face = unpack_from('<II', bank, 8 + 8 * i)
+        stop = start + table_size
+        if image[start:stop] != stock[start:stop]:
+            raise ValueError(f'The ASCII table for {FACES[i]:#x} has already been modified')
+        table = face - address + 44
+        image[start:stop] = bank[table:table + table_size]
+    image.extend(bank[tables_end:])
+    return image, count

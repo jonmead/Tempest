@@ -9,13 +9,12 @@ from struct import pack
 
 from replace_display_font import FONTS, FLASH_BASE, STOCK_SHA256, glyphs_by_slot, replace_fonts
 from native_radio_digits import native_digits
-from hinted_display_font import build_typeface_bank
+from hinted_display_font import build_typeface_bank, install_fixed_typeface
 
 
-BANK_ADDRESS = 0x7C100
+BANK_ADDRESS = 0x7C740
 MAX_FONT_RANGES = 48
-TYPEFACE_BANK_ADDRESS = 0x7C700
-FIXED_TYPEFACE_BANK_ADDRESS = 0x7CFA4
+TYPEFACE_BANK_ADDRESS = 0x7CC70
 BANK_MAGIC = 0x31544643
 FLASH_END = 0x80000
 
@@ -66,14 +65,17 @@ def append_bank(stock, firmware, font_path, *, micro_weight=500):
         raise ValueError('Custom theme hooks are missing from the firmware')
     kind, separator, path = font_path.partition(':')
     has_typeface = separator and kind in ('tahoma', 'verdana', 'micro-grotesk', 'antonio')
+    if has_typeface and kind == 'tahoma':
+        image, changed = install_fixed_typeface(stock, firmware, path)
+        if FLASH_BASE + len(image) > FLASH_END:
+            raise ValueError('The fixed typeface does not fit in flash')
+        return image, changed
     if font_path == 'native-digits' or has_typeface:
-        changed = 0
-        if kind != 'tahoma':
-            updated,changed,spans=native_digits(stock)
-            firmware=pack_bank(firmware,BANK_ADDRESS,updated,spans)
+        updated,changed,spans=native_digits(stock)
+        firmware=pack_bank(firmware,BANK_ADDRESS,updated,spans)
         if has_typeface:
             weight = {'micro-grotesk': micro_weight, 'antonio': 650}.get(kind)
-            address = FIXED_TYPEFACE_BANK_ADDRESS if kind == 'tahoma' else TYPEFACE_BANK_ADDRESS
+            address = TYPEFACE_BANK_ADDRESS
             bank,n=build_typeface_bank(stock,path,address,weight=weight)
             offset=address-FLASH_BASE
             if len(firmware)>offset or address+len(bank)>FLASH_END:

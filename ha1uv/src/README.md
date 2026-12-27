@@ -36,11 +36,11 @@ with the radio in update mode (hold PTT + SK1 at power on).
 
 ## Current LCARS build
 
-Build `out/HA1UV_Tempest_LCARS.bin` with the supplied Tahoma and Keypress 3 files.
-This build includes the LCARS menu and VFO updates, MDC1200 and USB control.
+Build `out/HA1UV_Tempest_MDC_Stream_RX.bin` with the supplied Tahoma and Keypress 3 files.
+This build includes the LCARS menu and VFO updates, Fast Scan, MDC1200 mute and PTT ID decoding, and USB control.
 
 ```sh
-TEMPEST_ARTIFACT_NAME=HA1UV_Tempest_LCARS.bin \
+TEMPEST_ARTIFACT_NAME=HA1UV_Tempest_MDC_Stream_RX.bin \
 TEMPEST_CUSTOM_FONT=tahoma:/path/to/Tahoma.ttf \
 TEMPEST_LCARS_KEYPRESS=/path/to/keyok3.mp3 \
 TEMPEST_USB_CONTROL=1 TEMPEST_DMR_CAPTURE=0 \
@@ -56,13 +56,37 @@ python3 tools/usb_control.py /dev/cu.usbserial-130 status
 python3 tools/usb_control.py /dev/cu.usbserial-130 next
 python3 tools/usb_control.py /dev/cu.usbserial-130 previous
 python3 tools/usb_control.py /dev/cu.usbserial-130 mdc
+python3 tools/usb_control.py /dev/cu.usbserial-130 mdc-frames
 ```
 
 Use the serial port assigned to your cable. Status reports the selected VFO,
 frequency and RX/TX state. Next and previous queue the same short key releases
-as the Up and Down buttons. Use them from standby. The `mdc` action reads burst counters and
-the latest captured modem timeline. Use `tools/mdc_audio_probe.py` to inspect 1200/1800 Hz tone
-candidates in a 16-bit PCM WAV recording.
+as the Up and Down buttons. Use them from standby. The `mdc` action reads
+sync, mute, late detection, captured-frame, and decoded-ID counts, plus the
+latest mute timeline and its end reason. The `mdc-frames` action reads the four
+most recent frame completions in capture order. Each record includes the tuned
+frequency, finish IRQ, all eight raw FIFO words, and the decoder result. The receive service drains FIFO words as they arrive and reads the remainder
+on completion. The two expected first-word values are `5866` and `A799` for the
+two receive polarities. If the usual payload offset fails, an earlier offset
+is accepted only with a recognized PTT ID, a valid CRC, and matching parity.
+
+For a controlled test, park on a single VFO with MDC Mute enabled and receive
+several bursts with a known ID. Read the counters and frames between short
+runs so older frames stay available. Leading and trailing tests can identify
+different failure modes. Use `tools/mdc_audio_probe.py` to inspect 1200/1800 Hz
+tone candidates in a 16-bit PCM WAV recording.
+
+## Experimental MDC tone muting
+
+Add `TEMPEST_MDC_DOS=1` to the build above and use
+`HA1UV_Tempest_MDC_DOS.bin` for the artifact name. With MDC Mute on, the
+stock receive hooks try the BK4819 single-tone detector near 1200 Hz and
+1800 Hz when the DTMF detector is idle. Either tone can start the existing
+125 ms per-frequency hold without a packet. The `mdc` command reports which
+trigger started the latest hold. Packet sync and the first FIFO word remain
+fallbacks. This build keeps ordinary PTT ID decoding and parity correction
+and omits the extended recovery searches to fit the firmware. Tone detection
+thresholds and false mutes need verification on the radio.
 
 ## Paused DMR receive-audio experiment
 
@@ -151,15 +175,16 @@ changes to **Customize**. Stock, Dark, Tactical, and LCARS save their own colors
 switches, and show **(Customized)** if they differ from their defaults.
 
 Choose **Customize** on **User** for the preset picker and the shared User palette.
-**LCARS** uses the saturated preview palette and a continuous, square-topped
-rail. With Band Scope off, the one-, two-, and three-VFO layouts use the preview
-positions. The entire active rail flashes white in RX and red in TX. The
-selected VFO has a separate badge on the frequency row. The VFOs use A, B,
-and C throughout LCARS. The single-VFO standby screen shows the zone number,
-memory channel, and Hi/Med/Lo power in pills. Menus use the same sweeping title
-bar and display the current page name. The full-screen RX view follows the
-receiving VFO and shows tone information. A single VFO can also use the
-full-screen TX view. **Customize** saves settings to the LCARS profile.
+**LCARS → Customize → Variant** switches between TNG and Titan. TNG is the
+default. Each VFO has a full-height lettered rail and matching lighter text.
+The selected rail sweeps along the bottom. An active rail flashes white in RX
+and red in TX. The status bar shows **SCAN** while scanning and a proportionally
+filled battery pill with a charging bolt. Battery fill is green above 60%,
+yellow from 30% through 60%, and red below 30%.
+
+The four divider segments retain their palette colors. Menus use the sweeping title bar and show the current page
+name. The full-screen RX view follows the receiving VFO. A single VFO can also
+use the full-screen TX view.
 Set `TEMPEST_LCARS_KEYPRESS=/path/to/keyok3.mp3` and install `ffmpeg` to use
 [TrekCore Keypress 3](https://www.trekcore.com/audio/computer/keyok3.mp3) as the
 LCARS keypad sound. This uses the existing **Key Beep** switch and plays the
@@ -187,34 +212,62 @@ theme's colors and toggles after confirmation.
 - **RX/TX screen** is off by default. Turn it on to show the active channel in
   the large 24-pixel face, with two lines for longer names. The status bar
   stays visible. The bottom of the screen shows the receive frequency or
-  transmit power. LCARS shows the programmed receive PL or DPL in a pill
-  while a channel is receiving. Live tone detection runs only when the
+  transmit power. LCARS shows a detected PL or DPL while receive squelch is
+  open. Live tone detection runs only when the
   effective receive tone is unset and channel scan is off. Programmed
   receive tones still control squelch. During channel scan, the stock decoder
-  handles coded channels at stock dwell. Set Start Condition to CTC/DCS in
+  keeps its normal dwell when a coded channel might have a carrier. Set Start
+  Condition to CTC/DCS in
   the active channel scan list or VFO Scan Set to keep programmed RX tones
-  during scan. MDC resumes on uncoded scan channels
-  or when scanning ends. On transmit, the view shows the
+  during scan. A channel scan using CTC/DCS requires a carrier and a
+  match from the stock tone decoder to start the configured hang timer.
+  MDC resumes on uncoded scan channels
+  or when scanning ends. The standard full-screen transmit view shows the
   configured transmit tone, accounting for Talk Around and Frequency Reversal.
-- **MDC Mute** is off by default. It mutes the speaker on MDC1200 sync and
-  displays a checksum-valid PTT ID for four seconds on the standard VFO
-  view or the RX screen. Audio resumes when the burst ends or times out.
-  Band Scope pauses its sweeps while MDC is on so the receiver can stay
-  on channel long enough to detect sync.
-- **Logging Info** is below **User** on the Theme page. It shows the MDC modem
-  state, burst, frame and valid ID counts, and the eight most recent events
-  since power-on. Use Up and Down to scroll the event list.
+- **MDC Mute** is off by default. A match on the first 16 sync bits opens a
+  mute window at the start or end of a received transmission. The detector
+  uses this shorter pattern to catch bursts with a damaged sync word. False
+  matches can briefly interrupt speech. The preamble can remain audible
+  before the modem locks. The system interrupt services the sync latch
+  and modem IRQs every tick while the receiver is active. The first FIFO
+  word can also trigger a mute if the sync notification was missed.
+  The stock receiver callback can service a pending IRQ between ticks.
+  The fast path captures complete frames for ID decoding on the radio
+  task. Either trigger holds audio for 125 ms. Dual and triple watch
+  keep deadlines by frequency. When the receiver hops away, audio opens
+  for the next frequency.
+  If it returns before the deadline, it mutes for the remaining time.
+  Band Scope pauses its sweeps while MDC is on to stay on channel.
+  A complete PTT ID replaces the originating VFO's frequency and channel
+  number for ten seconds. On the full-screen RX view it replaces the frequency.
+  A newly decoded ID takes over and restarts the timer. The decoder can
+  repair an isolated demodulation error or use the packet's parity bits
+  to recover an ID, then verifies the result with CRC. A readable ID with an
+  invalid CRC is marked with a question mark, such as `MDC:1777?`. Minimalist
+  view keeps its metadata hidden. The receiver must stay tuned for the full
+  frame to capture the ID.
+- **Logging Info** is below **User** on the Theme page. It shows MDC
+  matches, FM audio mutes, captured frames, and IDs, including unverified
+  IDs. It keeps the eight most recent results. Use Up and Down to
+  scroll the results.
 - **Main soft keys** hides Menu and Exit on the User main screen by default.
   The physical keys and the menu screens keep their normal behavior.
 - **VFO cards** defaults to Floating. It uses the Menu background swatch as
   the main canvas, with rounded corners and a small shadow. It keeps the
   selected and receiving VFO colors. Choose Stock for edge-to-edge cards.
-- **Scan LED: Dim blink** blinks at about one-quarter the Stock rate and
-  drives the LED at one-quarter duty during each flash. **Scan LED color**
-  applies to both Stock and Dim blink, with red, green, and mixtures supported
-  by the two channels.
-  **Scan speed: Fast** is a separate option for idle channels without RX tones.
-  Stock scan speed is the default.
+- **Scan LED: Slow flash** lights the LED for about half a second, then
+  turns it off for about half a second. Both Stock and Slow flash use full
+  LED output during the lit phase. **Scan LED color** applies to both
+  settings and supports red, green, and mixtures.
+  **Scan speed: Fast** can leave a clearly empty channel after about 60 ms,
+  including channels with programmed RX tones. It requires two fresh
+  below-threshold RSSI samples and one final check before hopping. Uncoded
+  channels can advance at 100 ms if no carrier is present. If an early check
+  is inconclusive, the stock 130 ms deadline still applies. The stock
+  scanner handles receive holds and PL/DPL matching. Stock scan speed is
+  the default.
+- The VFO display follows the visited channel during scan. When scanning
+  between receptions, LCD updates can send the changed area of the display.
 
 ## Theme preview
 

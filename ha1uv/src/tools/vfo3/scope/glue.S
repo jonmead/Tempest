@@ -82,11 +82,18 @@ scan_menu_key_glue:
 custom_scan_interval_glue:
   push {r1, lr}
   mov r0, r6
-  bl custom_scan_interval
+  bl custom_scan_interval    @ r1 is the incremented factory scan counter
   mov r2, r0
   pop.w {r1, lr}
   udiv r0, r1, r2
   bx lr
+
+  .global custom_scan_hold_glue
+  .thumb_func
+custom_scan_hold_glue:
+  ldrh.w r1, [sb, #0xe]  @ configured stock hang delay
+  mov r0, r5            @ stock scan callback's radio
+  b.w custom_scan_hold
 
   .global mdc_poll_glue
   .thumb_func
@@ -116,18 +123,50 @@ mdc_bk_write_glue:
   beq 2f
   cmp r0, #0x3f
   beq 2f
+#ifdef TEMPEST_MDC_DOS
+  cmp r0, #0x24
+  beq 2f
+  cmp r0, #9
+  bne 3f
+  cmp.w r1, #0x2000
+  blo 2f
+  b mdc_bk_write_raw
+3:
+#endif
   cmp r0, #0x70
-  bne 1f
+  bne mdc_bk_write_raw
 2:
-  push {r0, lr}
-  bl mdc_write_filter
-  mov r1, r0
-  pop.w {r0, lr}
-1:
+  b.w mdc_write_guarded
+
+  .global mdc_bk_read_glue
+  .thumb_func
+mdc_bk_read_glue:
+  adr.w ip, mdc_bk_read_stock
+  orr ip, ip, #1
+  b mdc_bk_transfer
+
   .global mdc_bk_write_raw
   .thumb_func
 mdc_bk_write_raw:
-  push.w {r4, r5, r6, r7, r8, lr}  @ replay the stock bk_write entry
+  adr.w ip, mdc_bk_write_stock
+  orr ip, ip, #1
+
+mdc_bk_transfer:
+  push {r4, lr}
+  mrs r4, primask
+  cpsid i                 @ keep each BK serial transfer indivisible
+  blx ip
+  msr primask, r4
+  pop {r4, pc}
+
+mdc_bk_read_stock:
+  push {r4, r5, r6, lr}
+  mov r5, r0
+  ldr ip, =0x971b
+  bx ip
+
+mdc_bk_write_stock:
+  push.w {r4, r5, r6, r7, r8, lr}
   ldr ip, =0x96c1
   bx ip
   .ltorg

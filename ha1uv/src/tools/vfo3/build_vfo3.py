@@ -164,7 +164,13 @@ DATE = '2026-12-01'
 i = d.find(b' %d-%d-%d\0\0\0'); assert i == 0x15ebc - B and len(DATE) == 10
 d[i:i+12] = b' ' + DATE.encode() + b'\0'
 END = B + len(d)
-LIMIT = 0x7CB90 if os.environ.get('TEMPEST_CUSTOM_FONT', '').startswith('tahoma:') else 0x7C000
+FONT = os.environ.get('TEMPEST_CUSTOM_FONT', '')
+if os.environ.get('TEMPEST_CUSTOM_THEME') == '1':
+    LIMIT = 0x7D87C if not FONT else 0x7C2D4
+    if FONT.startswith('tahoma:'):
+        LIMIT = 0x7DBC0
+else:
+    LIMIT = 0x7C000
 assert END <= LIMIT, f'image ends at {END:#x}: D010+ must be finished by tools/vfo3/logo/build_logo.py (owns 0x74000-0x7DFFF, blocks CPS picture writes)'
 open(out,'wb').write(d)
 # check the cave decodes to the intended branch targets

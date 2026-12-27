@@ -28,7 +28,7 @@ check() {
 
 CUSTOM=0
 NAME=HA1UV_V1.01.14.002_P003U.bin
-if [ "${TEMPEST_CUSTOM_THEME:-}" = 1 ] || [ -n "${TEMPEST_CUSTOM_FONT:-}" ] || [ -n "${TEMPEST_LCARS_KEYPRESS:-}" ] || [ "${TEMPEST_USB_CONTROL:-}" = 1 ]; then
+if [ "${TEMPEST_CUSTOM_THEME:-}" = 1 ] || [ -n "${TEMPEST_CUSTOM_FONT:-}" ] || [ -n "${TEMPEST_LCARS_KEYPRESS:-}" ] || [ "${TEMPEST_USB_CONTROL:-}" = 1 ] || [ "${TEMPEST_MDC_DOS:-}" = 1 ]; then
   export TEMPEST_CUSTOM_THEME=1
   CUSTOM=1
   NAME=HA1UV_V1.01.14.002_P003U-Custom.bin

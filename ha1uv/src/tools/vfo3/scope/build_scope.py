@@ -89,14 +89,19 @@ if 'tempest_boot_init' in SYM:
 if 'mdc_poll_glue' in SYM:
     # Wrap the RX status/interrupt reads and preserve stock AF writes during packet mute.
     put(0x96bc, bytes.fromhex('2de9f041'), asm(f'b.w #{SYM["mdc_bk_write_glue"]}', 0x96bc))
+    put(0x9716, asm('push {r4, r5, r6, lr}; mov r5, r0', 0x9716),
+        asm(f'b.w #{SYM["mdc_bk_read_glue"]}', 0x9716))
     put(0x9da8, bytes.fromhex('302087e4'), asm(f'b.w #{SYM["mdc_rx_start"]}', 0x9da8))
     # The sleep and wake tails write REG_37, which controls the DSP clock.
     for addr in (0xb0ae, 0xb0c8):
         put(addr, asm('b.w #0x96bc', addr), asm(f'b.w #{SYM["mdc_rx_power"]}', addr))
-    for addr, hook in ((0xa976, 'mdc_poll_glue'), (0xa9fe, 'mdc_irq_glue')):
+    for addr, hook in ((0xa976, 'mdc_poll_glue'), (0xa9fe, 'mdc_irq_glue'),
+                       (0xaa1e, 'mdc_dtmf_status')):
         put(addr, asm('bl #0x9716', addr), asm(f'bl #{SYM[hook]}', addr))
     # The read hook acknowledges the interrupt exactly once.
     put(0xaa08, asm('bl #0x96bc', 0xaa08), asm('nop.w', 0xaa08))
+if 'scan_flush_lcd' in SYM:
+    put(0xf1b0, asm('bl #0xceb2', 0xf1b0), asm(f'bl #{SYM["scan_flush_lcd"]}', 0xf1b0))
 if 'lcars_main_menu' in SYM:
     put(0x1571c, struct.pack('<I', 0x1530d), struct.pack('<I', SYM['lcars_main_menu']|1))
 if 'usb_control' in SYM:
@@ -117,6 +122,11 @@ if 'custom_systick_glue' in SYM:
         put(addr, asm(f'bl #{stock}', addr), asm(f'bl #{SYM[hook]}', addr))
     put(0x3966e, bytes.fromhex('0d22b1fbf2f0'),
         asm(f'bl #{SYM["custom_scan_interval_glue"]}; nop', 0x3966e))
+    # Observe stock tone acceptance and qualify both native channel-scan hang loads.
+    put(0xaa9a, asm('bl #0xa270', 0xaa9a), asm(f'bl #{SYM["custom_scan_tone"]}', 0xaa9a))
+    for addr in (0x39272, 0x392ea):
+        put(addr, asm('ldrh.w r0, [r9, #0xe]', addr),
+            asm(f'bl #{SYM["custom_scan_hold_glue"]}', addr))
     put(0x1c1d0, struct.pack('<I', 0x1beab), struct.pack('<I', SYM['custom_status_cb']|1))
     put(0x45208, asm('bl #0x52a24', 0x45208), asm(f'bl #{SYM["custom_status_button"]}', 0x45208))
     put(0x46a20, asm('bl #0x52b38', 0x46a20), asm(f'bl #{SYM["custom_listview_paint"]}', 0x46a20))
@@ -198,8 +208,13 @@ for i in range(len(d)-20):
         d[i:i+20]=b'V%d.%d.%d.%03dQRP13\0'; n+=1
 assert n>=1,'version string not found'
 d+=cave; d+=b'\0'*(-len(d)%4)
-fixed_face = 'custom_typeface_face' in SYM and 'custom_font_glue' not in SYM
-limit = 0x7CB34 if fixed_face else 0x7C000
+if 'custom_systick_glue' in SYM:
+    font = os.environ.get('TEMPEST_CUSTOM_FONT', '')
+    limit = 0x7D820 if not font else 0x7C278
+    if font.startswith('tahoma:'):
+        limit = 0x7DB64
+else:
+    limit = 0x7C000
 assert BASE+len(d)<=limit, f'add-on ends at {BASE+len(d):#x}; keep room for the boot logo and font banks'
 open(a.dst,'wb').write(d)
 print(f'fmt_strings={n} cave={len(cave)} size={len(d)}')
