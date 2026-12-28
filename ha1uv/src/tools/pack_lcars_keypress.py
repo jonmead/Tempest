@@ -4,14 +4,17 @@
 from pathlib import Path
 from struct import iter_unpack
 from subprocess import check_output
+import os
 import sys
 
 FLASH_BASE = 0x4000
 KEYPRESS_ADDRESS = 0x7FDB4
+TAHOMA_KEYPRESS_ADDRESS = 0x6DAE4  # ASCII bitmap data superseded by the fixed Tahoma face
 SAMPLE_RATE = 8000
 LEADING_SILENCE = 240
 SAMPLE_COUNT = 912
 BITS_PER_SAMPLE = 5
+PACKED_SIZE = ((SAMPLE_COUNT * BITS_PER_SAMPLE + 7) // 8 + 4) & ~3
 
 
 def pack_samples(recording):
@@ -41,8 +44,20 @@ if __name__ == "__main__":
     samples = pack_samples(sys.argv[2])
     samples += b"\xff" * (-len(samples) % 4)
     image = firmware.read_bytes()
-    offset = KEYPRESS_ADDRESS - FLASH_BASE
-    if len(image) > offset or KEYPRESS_ADDRESS + len(samples) > 0x80000:
-        raise ValueError("Keypress 3 sample overlaps the firmware or font bank")
-    firmware.write_bytes(image.ljust(offset, b"\xff") + samples)
+    if os.environ.get("TEMPEST_CUSTOM_FONT", "").startswith("tahoma:"):
+        from replace_display_font import FONTS, glyphs_by_slot
+
+        start = TAHOMA_KEYPRESS_ADDRESS
+        end = start + len(samples)
+        for face in FONTS:
+            for _, address, _, height, stride in glyphs_by_slot(image, face):
+                if address < end and start < address + height * stride:
+                    raise ValueError("Keypress 3 sample overlaps an active display glyph")
+        offset = start - FLASH_BASE
+        firmware.write_bytes(image[:offset] + samples + image[offset + len(samples):])
+    else:
+        offset = KEYPRESS_ADDRESS - FLASH_BASE
+        if len(image) > offset or KEYPRESS_ADDRESS + len(samples) > 0x80000:
+            raise ValueError("Keypress 3 sample overlaps the firmware or font bank")
+        firmware.write_bytes(image.ljust(offset, b"\xff") + samples)
     print("== LCARS Keypress 3 audio")

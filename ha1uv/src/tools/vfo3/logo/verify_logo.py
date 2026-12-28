@@ -33,7 +33,9 @@ check('only 0x15190 (boot paint), 0x2baba, 0x2bade, 0x2bb34 changed in the base 
 i = ins(0x15190); check(f'boot paint calls logo_draw at {ORG:#x} ({i.mnemonic} {i.op_str})', i.mnemonic == 'bl' and int(i.op_str[1:], 16) == ORG)
 check('picture erase 0x2bade and erase+write 0x2bb34 return at once', img[0x2bade-B:0x2bade-B+2] == b'\x70\x47' and img[0x2bb34-B:0x2bb34-B+2] == b'\x70\x47')
 check('picture packet write 0x2baba returns 1 without writing', img[0x2baba-B:0x2baba-B+4] == bytes.fromhex('01207047'))
-END = B + len(img); check(f'image ends {END:#x} <= 0x7E000', END <= 0x7E000)
+END = B + len(img)
+limit = 0x7E328 if os.environ.get('TEMPEST_CUSTOM_FONT', '').startswith('tahoma:') else 0x7E000
+check(f'image ends {END:#x} <= {limit:#x}', END <= limit)
 v = img.find(b'FW Ver:\0') + 8; check('version string ' + img[v:v+20].split(b'\0')[0].decode(), v > 7 and img[v:v+8] == b'Tempest ')
 
 print('--- 2. emulated logo_draw ---')

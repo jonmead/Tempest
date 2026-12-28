@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build proportional one-bit faces for the radio's existing font renderer."""
 from heapq import heappop, heappush
+import os
 from struct import pack, pack_into, unpack_from
 
 from PIL import Image, ImageFont
 
+from pack_lcars_keypress import PACKED_SIZE, TAHOMA_KEYPRESS_ADDRESS
 from replace_display_font import FONTS, FLASH_BASE, PROPORTIONAL, glyphs_by_slot, ink_box
 
 # The compact labels and soft keys keep their stock bitmap faces.
@@ -173,7 +175,7 @@ def build_typeface_bank(stock, path, address, *, weight=None, reusable=()):
     return bank, len(glyphs)
 
 
-def reusable_bitmaps(stock, firmware, tables, table_size):
+def reusable_bitmaps(stock, firmware, reserved):
     spans = sorted({(address - FLASH_BASE, address - FLASH_BASE + height * stride)
                     for face in FONTS
                     for _, address, _, height, stride in glyphs_by_slot(stock, face)
@@ -186,7 +188,7 @@ def reusable_bitmaps(stock, firmware, tables, table_size):
             runs.append((start, stop))
     return [(FLASH_BASE + start, stock[start:stop]) for start, stop in runs
             if stock[start:stop] == firmware[start:stop] and
-            all(stop <= table or start >= table + table_size for table in tables)]
+            all(stop <= left or start >= right for left, right in reserved)]
 
 
 def install_fixed_typeface(stock, firmware, path):
@@ -197,8 +199,12 @@ def install_fixed_typeface(stock, firmware, path):
     tables_end = 8 + 8 * len(FACES) + (44 + table_size) * len(FACES)
     offset = (len(firmware) + 3) & ~3
     address = FLASH_BASE + offset - tables_end
+    reserved = [(table, table + table_size) for table in tables]
+    if os.environ.get("TEMPEST_LCARS_KEYPRESS"):
+        start = TAHOMA_KEYPRESS_ADDRESS - FLASH_BASE
+        reserved.append((start, start + PACKED_SIZE))
     bank, count = build_typeface_bank(stock, path, address,
-                                      reusable=reusable_bitmaps(stock, firmware, tables, table_size))
+                                      reusable=reusable_bitmaps(stock, firmware, reserved))
     image = bytearray(firmware.ljust(offset, b'\xff'))
     for i, start in enumerate(tables):
         _, face = unpack_from('<II', bank, 8 + 8 * i)

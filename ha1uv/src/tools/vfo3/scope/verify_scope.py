@@ -15,7 +15,9 @@ def check(name,cond):
 print('--- 1. diff against MON_TAFR ---')
 fixed_face=os.environ.get('TEMPEST_CUSTOM_FONT','').startswith('tahoma:')
 ascii_tables=(0x70438,0x6ad14,0x6c774,0x6eabc) if fixed_face else ()
+sample_address=0x6dae4 if fixed_face else 0x7fdb4
 diff=[i for i in range(len(base)) if base[i]!=img[i] and
+      not ('lcars_keypress' in SYM and sample_address<=B+i<sample_address+572) and
       not any(table<=B+i<table+95*8 for table in ascii_tables)]
 runs=[]
 for i in diff:
@@ -44,6 +46,8 @@ if 'custom_systick_glue' in SYM:
         check(f'status callback pointer targets {symbol}',
               struct.unpack_from('<I',img,address-B)[0]==SYM[symbol]|1)
         patch_sites=[(s,n) for s,n in patch_sites if not address<=s<s+n<=address+4]
+if 'battery_percent_glue' in SYM:
+    NEW9+=(0x1be6a,)
 if 'scan_flush_lcd' in SYM:
     NEW9+=(0xf1b0,)
 if 'lcars_main_menu' in SYM:
@@ -53,6 +57,12 @@ if 'lcars_main_menu' in SYM:
     patch_sites=[(s,n) for s,n in patch_sites if not menu_ptr<=s<s+n<=menu_ptr+4]
 if 'lcars_keypress' in SYM:
     NEW9+=(0x350b0,0xcb2e,0xc75a)
+if 'lcars_toast_cb' in SYM:
+    NEW9+=(0x371b6,0x3a4c2)
+    toast_cb=0x1b01c
+    check('Stock toast callback delegates through the LCARS skin',
+          struct.unpack_from('<I',img,toast_cb-B)[0]==SYM['lcars_toast_cb']|1)
+    patch_sites=[(s,n) for s,n in patch_sites if not toast_cb<=s<s+n<=toast_cb+4]
 if 'usb_control' in SYM:
     NEW9+=(0x30a38,)
 if 'custom_font_glue' in SYM:
@@ -937,7 +947,7 @@ if 'custom_systick_glue' in SYM:
     theme_settings(0xff,0xff)
     call(SYM['th_map'],0xffffffff,1)
     check('Custom reinitializes RAM left by an earlier build and treats erased EEPROM as Stock',
-          rd(S,4)==struct.pack('<I',(0x50430025 if os.environ.get('TEMPEST_MDC_DOS')=='1' else 0x50430024)) and r('R0')==0xffffffff)
+          rd(S,4)==struct.pack('<I',(0x5043002c if os.environ.get('TEMPEST_MDC_DOS')=='1' else 0x5043002d)) and r('R0')==0xffffffff)
 
     if has_font:
         bank=0x7c740
@@ -1076,7 +1086,7 @@ if 'custom_systick_glue' in SYM:
         pending_hook=pwm_cpu.hook_add(UC_HOOK_CODE,pwm_pending,begin=0x7ea0,end=0x7ea0)
         ack_hook=pwm_cpu.hook_add(UC_HOOK_CODE,pwm_ack,begin=0x7f3c,end=0x7f3c)
         pwm_cpu.mem_write(timer+4,struct.pack('<H',500))
-        wave=int.from_bytes(rd(0x7fdb4,570),'little')
+        wave=int.from_bytes(rd(sample_address,570),'little')
         samples=[(wave>>(5*i))&31 for i in range(912)]
         check('Keypress recording keeps both notes, including the quieter tail',
               len(set(samples))>20 and max(samples[750:760])-min(samples[750:760])>=6 and
@@ -1377,6 +1387,12 @@ if 'custom_systick_glue' in SYM:
     battery_ctx,battery=0x20007500,0x20007510
     status_data=0x1fff9c44
     saved_status=rd(status_data+0x10,4)
+    for raw in (0, 99, 100, 105, 255):
+        mu.mem_write(battery+0x19,bytes([raw]))
+        call(0x1be6a,regs={UC_ARM_REG_R4:battery,UC_ARM_REG_R5:10},until=0x1be78)
+        check(f'Factory battery readout bounds raw {raw} while preserving the measured value',
+              (r('R1'),r('R2'),r('R3'))==(min(raw,100),min(raw,100)//10,min(raw,100)%10) and
+              rd(battery+0x19,1)==bytes([raw]))
     mu.mem_write(status_data+0x10,struct.pack('<I',battery_ctx))
     mu.mem_write(battery_ctx+4,struct.pack('<I',battery))
     mu.mem_write(battery+0x1a,bytes(1))
@@ -1506,14 +1522,13 @@ if 'custom_systick_glue' in SYM:
               all(struct.unpack('<h',rd(r('R0')+(5+13*count-3+i)*28+12,2))[0]>112 for i in range(3)))
 
     if lcars_detailed:
-        # The full LCARS view uses the approved LCD coordinates. Scope bars and
-        # Minimal view have their own layouts, and should still avoid the rails.
+        # Both LCARS home views share the same top and inter-card gaps.
         saved_palette={address:EE.pop(address) for address in list(EE) if 0xd900<=address<0xda00}
         saved_scope=rd(S+167,1)
         mu.mem_write(S+167,b'\1')
         saved_dlg=rd(DLG,1)
-        expected=[[(5,11,149,94)],[(5,11,149,42),(5,57,149,48)],
-                  [(5,10,149,29),(5,43,149,29),(5,76,149,29)]]
+        expected=[[(5,4,149,101)],[(5,4,149,48),(5,56,149,49)],
+                  [(5,4,149,31),(5,39,149,31),(5,74,149,31)]]
         for address,count in ((0x5a454,1),(0x5a64c,2),(0x5a9b0,3)):
             theme_settings(0x60,0x83,0x80)
             cards=panel_geometry(address,count)
@@ -1526,9 +1541,10 @@ if 'custom_systick_glue' in SYM:
             gui.clear()
             call(SYM['dlg_hook'],msg)
             divider=next(args for op,args in gui if op=='create')
-            _,_,inside=paint(divider[6],st()['hm'],160,6)
-            check(f'LCARS {count} VFOs keeps the divider at least four pixels clear of the first rail',
-                  divider[:5]==[0,0,160,6,0x55] and cards[0][1]>=divider[3]+4 and inside)
+            _,_,inside=paint(divider[6],st()['hm'],160,4)
+            check(f'LCARS {count} VFOs leaves four pixels below the sweep and between rails',
+                  divider[:5]==[0,0,160,4,0x55] and cards[0][1]==4 and inside and
+                  all(next_y-y-height==4 for (_,y,_,height),(_,next_y,_,_) in zip(cards,cards[1:])))
             for slot,(left,top,width,height) in enumerate(cards):
                 widgets=[struct.unpack('<hhhh',rd(tpl+(3+13*slot+k)*28+10,8)) for k in range(12)]
                 check(f'LCARS {count} VFO card {slot+1}: widgets fit between the square stem and continuous footer',
@@ -1544,6 +1560,15 @@ if 'custom_systick_glue' in SYM:
                     check('The enlarged name and frequency reserve distinct rows',
                           name[0]+name[2]<=widgets[9][0] and name[1]+name[3]<=freq[1] and
                           freq[0]+freq[2]<=channel[0] and channel[0]+channel[2]<=102)
+            theme_settings(0x60,0x83,0x81)
+            minimal_cards=panel_geometry(address,count)
+            tpl=r('R0')
+            for slot,(_,y,_,height) in enumerate(minimal_cards):
+                widgets=[struct.unpack('<hhhh',rd(tpl+(3+13*slot+k)*28+10,8)) for k in range(12)]
+                _,name_y,_,name_height=widgets[4]
+                check(f'LCARS Minimal with {count} VFOs centers slot {slot+1} within the same rails',
+                      minimal_cards==cards and name_y==y+(height-name_height)//2 and
+                      all(widget[0]==160 for k,widget in enumerate(widgets) if k!=4))
 
         call(0x15990)
         radio_tpl,radio_count=opened_templates[-1]
@@ -1896,6 +1921,57 @@ if 'custom_systick_glue' in SYM:
     call(0x3ccfe,until=0x3cd02)
     check('Other themes use the stock power-off popup',popup_calls==[0x1af36,0x1afda] and not gui)
     theme_settings(0x80,0xc3)
+    if 'lcars_tx_denied_open' in SYM:
+        toast_handle=0x1fff9a28
+        toast_body=0x20016462
+        frame=0x999
+        saved_toast,saved_body=rd(toast_handle,4),rd(toast_body,32)
+        toast_calls,toast_messages=[],[]
+        def open_toast(uc,a,size,user):
+            toast_calls.append(tuple(r(f'R{i}') for i in range(4)))
+            mu.mem_write(toast_handle,struct.pack('<I',frame))
+            mu.mem_write(toast_body,rd(r('R3'),24))
+            ret(uc,0)
+        def toast_callback(uc,a,size,user):
+            toast_messages.append(struct.unpack('<I',rd(r('R0'),4))[0])
+            ret(uc,0)
+        toast_hooks=[mu.hook_add(UC_HOOK_CODE,hook,begin=addr,end=addr) for hook,addr in
+                     ((open_toast,0x1af36),(toast_callback,0x1adf0))]
+        for addr,title,body in ((0x371b6,0x3743c,0x37424),(0x3a4c2,0x39f24,0x3a5fc)):
+            args=(0,500,title,body)
+            gui.clear()
+            call(addr,*args,until=addr+4)
+            overlay=next((args for op,args in gui if op=='create'),None)
+            check(f'TX denial at {addr:#x} retains the stock timeout and uses its toast frame',
+                  toast_calls[-1]==args and overlay and overlay[:6]==[0,0,140,94,frame,2])
+            if not overlay:
+                continue
+            callback=overlay[6]
+            _,labels,inside=paint(callback,0x101,140,94)
+            check('TX denial presents an LCARS rail, a TX badge and its reason',
+                  inside and [entry[0] for entry in labels]==[b'TX',b'Not permitted'] and
+                  ('fill',[0,0,139,93]) in gui and
+                  any(op=='color' and color[0]==0xfdef594d for op,color in gui))
+            mu.mem_write(msg,struct.pack('<iIII',0x113,frame,0,0))
+            call(SYM['lcars_toast_cb'],msg)
+            check('The stock toast callback still handles its timer',toast_messages[-1:]==[0x113])
+            mu.mem_write(toast_body,b'Another toast\0')
+            mu.mem_write(msg,struct.pack('<iIII',0x409,frame,0,0))
+            gui.clear()
+            call(SYM['lcars_toast_cb'],msg)
+            check('A replacement toast removes the LCARS denial overlay',
+                  toast_messages[-1:]==[0x409] and [args[0] for op,args in gui if op=='delete']==[0x101])
+            mu.mem_write(msg,struct.pack('<iIII',0x0b,0x101,0,0))
+            call(callback,msg)
+        theme_settings(0x20,0xd3)
+        gui.clear()
+        call(0x371b6,0,500,0x3743c,0x37424,until=0x371ba)
+        check('Other themes keep the stock TX denial',not gui)
+        for hook in toast_hooks:
+            mu.hook_del(hook)
+        mu.mem_write(toast_handle,saved_toast)
+        mu.mem_write(toast_body,saved_body)
+        theme_settings(0x80,0xc3)
     tail=[]
     def stock_systick(uc,a,size,user):
         tail.append((r('SP'),r('LR'),r('R4')))
@@ -2083,19 +2159,20 @@ if 'custom_systick_glue' in SYM:
             mu.mem_write(record+0x18,bytes(2))
             mu.mem_write(S+224,b'\1')
             mu.mem_write(S+228,struct.pack('<H',1413))
-            display, id_state=rd(S+550,1), rd(S+724,12)
+            id_address=S+728
+            display, id_state=rd(S+550,1), rd(id_address,12)
             mu.mem_write(S+550,bytes([display[0]|64]))
-            mu.mem_write(S+724,struct.pack('<H2xI',0xABCD,HOME)+rd(TK,4))
+            mu.mem_write(id_address,struct.pack('<H2xI',0xABCD,HOME)+rd(TK,4))
             _,labels,inside=activity_screen()
             check('LCARS RX replaces the frequency with the MDC ID and keeps PL',
                   inside and [x[0] for x in labels[:4]]==[b'RX',b'PL 141.3',b'FIRE',b'MDC:ABCD'] and
                   labels[3][1]==(26,56,103,69))
-            mu.mem_write(S+726,b'\1')
+            mu.mem_write(id_address+2,b'\1')
             _,labels,inside=activity_screen()
             check('Full-screen LCARS RX marks a provisional ID in the frequency readout',
                   inside and [x[0] for x in labels[:4]]==[b'RX',b'PL 141.3',b'FIRE',b'MDC:ABCD?'])
             mu.mem_write(S+550,display)
-            mu.mem_write(S+724,id_state)
+            mu.mem_write(id_address,id_state)
             mu.mem_write(S+224,bytes(1))
             mu.mem_write(record+0x18,b'\x00\x00')
             check('LCARS RX shows no tone badge until a tone is detected',
@@ -2380,13 +2457,17 @@ if 'custom_systick_glue' in SYM:
                   all(not args[0].startswith(b'VFO ') for args in labels))
         mu.mem_write(RADIO+0xc,b'\3')
         mu.mem_write(RADIO+8,b'\1')
-        for percent,color in ((29,0xfdf17266),(30,0xfdffca5a),(60,0xfdffca5a),(61,0xfd65e690)):
+        for percent,color in ((0,0xfdf17266),(29,0xfdf17266),(30,0xfdffca5a),
+                              (60,0xfdffca5a),(61,0xfd81dc9d),(100,0xfd81dc9d),
+                              (105,0xfd81dc9d),(255,0xfd81dc9d)):
             mu.mem_write(RADIO+0x19,bytes([percent]))
             _,labels,inside=paint(SYM['custom_status_cb'],status,160,16)
+            face=[pixel_color(gui,x,y) for x,y in ((111,1),(154,1),(124,6),(89,14),(154,8),(145,15))]
+            outside=[pixel_color(gui,x,y) for x,y in ((0,0),(87,14),(154,15))]
             check(f'LCARS status at {percent}% shows charge and the correct battery color during scan',
-                  inside and [x[0] for x in labels]==[f'{percent}%'.encode()] and
-                  labels[0][1]==(133,5,157,12) and pixel_color(gui,128,6)==color and
-                  pixel_color(gui,130,5)==0xfd000000)
+                  inside and [x[0] for x in labels]==[f'{min(percent,100)}%'.encode()] and
+                  labels[0][1]==(124,3,149,10) and face==[color]*6 and
+                  outside==[outside[0]]*3 and pixel_color(gui,117,3)==0xfd000000)
         mu.mem_write(RADIO+8,saved_radio)
         mu.mem_write(status_data+0x10,saved_status)
         mu.hook_del(stock_status_hook)
@@ -2405,13 +2486,34 @@ if 'custom_systick_glue' in SYM:
             return status_updates[old:]
 
         mu.mem_write(RADIO+8,b'\x80')
-        paint(cb_meter,divider_window,160,6)
-        colors=[pixel_color(gui,x,4) for x in (5,46,98,128)]
-        steady=all(not status_frame(at) for at in (10000,11000,12000))
-        paint(cb_meter,divider_window,160,6)
-        check('LCARS divider retains all four palette colors without timed redraws',
-              divider_window and steady and len(set(colors))==4 and
-              colors==[pixel_color(gui,x,4) for x in (5,46,98,128)])
+        mu.mem_write(RADIO+0xc,b'\2\0')
+        mu.mem_write(status_data+0x10,struct.pack('<I',battery_ctx))
+        strip=[(status,(5,13,86,15))]
+        def band_colors():
+            paint(SYM['custom_status_cb'],status,160,16)
+            return [pixel_color(gui,x,14) for x in (5,38,66,80)]
+
+        status_frame(0)
+        baseline=band_colors()
+        check('All LCARS bands have the same three rows as the battery sweep',
+              all([pixel_color(gui,x,y) for x in (5,38,66,80)]==baseline for y in (13,14,15)) and
+              all(pixel_color(gui,x,12)==pixel_color(gui,0,0) for x in (5,38,66,80,89)))
+        for segment in range(4):
+            at=1000+2000*segment
+            highlighted=baseline.copy()
+            highlighted[segment]=0xfdffffff
+            check(f'LCARS standby segment {segment+1} flashes for one second and restores for one second',
+                  status_frame(at)==strip and band_colors()==highlighted and
+                  not status_frame(at+999) and status_frame(at+1000)==strip and
+                  band_colors()==baseline and not status_frame(at+1999))
+        mu.mem_write(RADIO+8,b'\0')
+        check('LCARS does not schedule animation while the LCD backlight is off',
+              not status_frame(9000) and band_colors()==baseline)
+        mu.mem_write(RADIO+8,b'\x80')
+        status_frame(9000)
+        mu.mem_write(RADIO+0xc,b'\3\0')
+        check('LCARS clears the active segment on scan entry and stays steady during scan',
+              status_frame(9300)==strip and band_colors()==baseline and not status_frame(11000))
 
         # Give the ordinary standby meter a pending redraw while the scanner is quiet.
         mu.mem_write(RADIO+8,b'\x80')
@@ -2441,7 +2543,7 @@ if 'custom_systick_glue' in SYM:
                       not status_updates and len(labels)==1 and labels[0][0].endswith(b'%'))
         mu.mem_write(0x1fff9850,saved_selection)
         call(SYM['lcars_status_tick'],1)
-        check('LCARS can invalidate its S-meter separately',status_updates==[(status,(3,0,33,15))])
+        check('LCARS can invalidate its S-meter separately',status_updates==[(status,(3,0,33,12))])
         mu.mem_write(status_data+0x10,saved_status)
         mu.hook_del(status_hook)
         mu.mem_write(RADIO+8,saved_radio)
@@ -2726,13 +2828,15 @@ if 'custom_systick_glue' in SYM:
     check('MDC Mute defaults to Off in User settings',last_label()==b'MDC Mute: Off')
 
     # Acknowledge snapshots the pending vector. Read data only on a finish.
-    bk={0x0c:1,0x30:0xbff1,0x3f:0xff0,0x47:0x6142,0x58:0,0x59:0,0x5e:0x202,0x70:0,0x72:0x2854}
+    bk={0x0c:1,0x30:0xbff1,0x3f:0xff0,0x47:0x6142,0x58:0,0x59:0,0x5b:0x4567,
+        0x5e:0x202,0x70:0,0x72:0x2854}
     dos_build=os.environ.get('TEMPEST_MDC_DOS')=='1'
     if dos_build: bk[0x24]=0x8c7e  # reserve the tone engine for stock in the FSK cases
     saved_bk=bk.copy()
     pending=[]
     fifo=[]
     other_packet=bytes.fromhex("8f19bc5f0513b30500771450f0c3")
+    first_packet_word,=struct.unpack_from('<H',other_packet)
     def mdc_write(uc,a,size,user):
         assert r('PRIMASK') == 1
         reg,value=r('R0'),r('R1')
@@ -2776,7 +2880,7 @@ if 'custom_systick_glue' in SYM:
         return r('R0')
 
     def load_frame(payload):
-        fifo[:]=[0xa799,*struct.unpack('<7H',payload)]
+        fifo[:]=struct.unpack('<7H',payload)
     def irq(*vectors):
         if any(v&0x2000 for v in vectors) and not fifo: load_frame(other_packet)
         pending[:]=vectors
@@ -2801,9 +2905,9 @@ if 'custom_systick_glue' in SYM:
     clock(1000)
     call(SYM['hf_hook'],HOME)
     call(0x9da8,0,0xbff1)
-    check('Stock RX start arms the 16-bit sync prefix before the first poll',
-          (bk[0x3f],bk[0x58],bk[0x59],bk[0x5e],bk[0x70],bk[0x72],bk[0x5a],bk[0x5d])==
-          (0x3ff2,0x3f03,0x1000,0x0201,0x00e0,0x3065,0x7240,0x0f00))
+    check('Stock RX start arms 32-bit hardware sync and a 14-byte payload before the first poll',
+          (bk[0x3f],bk[0x58],bk[0x59],bk[0x5e],bk[0x70],bk[0x72],bk[0x5a],bk[0x5b],bk[0x5d])==
+          (0x3ff2,0x3f03,0x1008,0x0201,0x00e0,0x3065,0x7240,0x99a7,0x0d00))
     check('Non-MDC interrupts keep the stock retry count',irq(0x80)==0x80 and r('R5')==500)
 
     bk[0x0c]=0
@@ -2831,14 +2935,14 @@ if 'custom_systick_glue' in SYM:
     check('Pre-open mute retains its original deadline through restart',bk[0x47]==0x6043)
     fast_tick(1136)
     check('Fixed hold restores stock AF after an early packet finish',
-          bk[0x47]==0x6143 and bk[0x59]==0x1000)
+          bk[0x47]==0x6143 and bk[0x59]==0x1008)
     log.clear()
     fast_tick(1144)
     check('A held sync latch cannot mute twice',not any(entry[:2]==('w',0x47) for entry in log))
     log.clear()
     irq(0x2000)
     check('An idle finish rearms the modem with FM still open',
-          bk[0x47]==0x6143 and ('w',0x59,0xc000) in log)
+          bk[0x47]==0x6143 and ('w',0x59,0xc008) in log)
 
     # The far-end radio can send both a leading ID and an end-of-transmission
     # burst. Keep the same receive session and leave ordinary speech open.
@@ -2855,7 +2959,7 @@ if 'custom_systick_glue' in SYM:
     check('The fast guard leaves trailing voice open until a match',bk[0x47]==0x6143)
     bk[0x0b]=0x80
     fast_tick(1420)
-    check('Trailing prefix mutes open AF immediately without polling the FIFO',
+    check('Trailing FSK sync mutes open AF immediately without polling the FIFO',
           bk[0x47]==0x6043)
     clock(1466)  # the observed premature release was 46 ms after sync
     log.clear()
@@ -2865,7 +2969,7 @@ if 'custom_systick_glue' in SYM:
     call(0x9d60)
     call(0x96bc,0x47,0x6143)
     check('Same-channel reinitialization keeps FM muted and the detector armed',
-          bk[0x47]==0x6043 and bk[0x59]==0x1000 and bk[0x70]==0x00e0 and
+          bk[0x47]==0x6043 and bk[0x59]==0x1008 and bk[0x70]==0x00e0 and
           not any(entry[:3]==('w',0x47,0x6143) for entry in log))
     clock(1514)
     irq(0x2000)
@@ -2900,7 +3004,7 @@ if 'custom_systick_glue' in SYM:
     bk[0x0c]=1
     fast_tick(0x6e)
     check('Mute timeout restores FM even with an unrelated IRQ pending',
-          bk[0x47]==0x6143 and bk[0x59]==0x1000)
+          bk[0x47]==0x6143 and bk[0x59]==0x1008)
     bk[0x0c]=0
 
     call(0x96bc,0x3f,0xfa0)
@@ -2910,7 +3014,7 @@ if 'custom_systick_glue' in SYM:
     radio(txing=1)
     tick(True)
     check('TX restores modem registers, latest stock tone setting, stock IRQs and audio',
-          all(bk[k]==saved_bk[k] for k in (0x58,0x59,0x5e,0x72)) and
+          all(bk[k]==saved_bk[k] for k in (0x58,0x59,0x5b,0x5e,0x72)) and
           bk[0x70]==0x0100 and bk[0x3f]==0xfa0 and bk[0x47]==0x6143)
     call(0x96bc,0x70,0)
     radio(mon=2)
@@ -2928,12 +3032,12 @@ if 'custom_systick_glue' in SYM:
     check('Stock tone generation takes priority and restores audio',bk[0x47]==0x6143 and bk[0x59]==0 and bk[0x70]==0xe0e0)
     call(0x96bc,0x70,0)
     poll(740)
-    check('MDC resumes when the stock tone ends',bk[0x59]==0x1000)
+    check('MDC resumes when the stock tone ends',bk[0x59]==0x1008)
     bk[0x72]=0x2854
     poll(1000)
     check('A clobbered word disarms without muting voice',bk[0x59]==0 and bk[0x47]==0x6143)
     poll(1001)
-    check('The next poll restores reference settings',bk[0x59]==0x1000 and bk[0x72]==0x3065)
+    check('The next poll restores reference settings',bk[0x59]==0x1008 and bk[0x72]==0x3065)
 
     irq(2)
     call(0x96bc,0x47,0x6043)
@@ -2952,7 +3056,7 @@ if 'custom_systick_glue' in SYM:
     call(0xb0b2)
     check('Wake rearms after the original stock DSP wake writes',
           [entry for entry in log if entry[0]=='w']==[
-              ('w',0x30,0xbff1),('w',0x37,0x1d0f),('w',0x59,0xc000),('w',0x59,0x1000),
+              ('w',0x30,0xbff1),('w',0x37,0x1d0f),('w',0x59,0xc008),('w',0x59,0x1008),
               ('w',0x47,0x6043)])
     check('Wake on the same frequency resumes the unexpired hold',bk[0x47]==0x6043)
     irq(2)
@@ -3077,7 +3181,7 @@ if 'custom_systick_glue' in SYM:
     # Exercise the mute transition before the payload is available.
     before_fifo=rd(S,0x400)
     bk[0x0b]=0
-    fifo[:]=[0xa799]
+    fifo[:]=[first_packet_word]
     pending[:]=[0x1800]
     bk[0x0b]=7
     bk[0x0c]=0x4000
@@ -3113,7 +3217,7 @@ if 'custom_systick_glue' in SYM:
     check('Packet completion drains the remaining words without ending the mute',
           irq(0x3000)==0x3000 and bk[0x3f]==0x3fa2 and bk[0x47]==0x6043 and not fifo)
     clock(1702)
-    fifo[:]=[0xa799]
+    fifo[:]=[first_packet_word]
     irq(0x1000)  # a second frame starts while the first mute is still active
     fast_tick(1714)
     check('Duplicate notifications do not restart the FIFO hold',bk[0x47]==0x6043)
@@ -3122,20 +3226,20 @@ if 'custom_systick_glue' in SYM:
     log.clear()
     poll(1842)
     check('An incomplete frame arriving during an earlier mute also rearms the FIFO',
-          ('w',0x59,0xc000) in log and bk[0x3f]==0x3fa2)
+          ('w',0x59,0xc008) in log and bk[0x3f]==0x3fa2)
     irq(0x3000)
     check('A FIFO notification coalesced with finish alone leaves FM open',bk[0x47]==0x6143)
     clock(1850)
     irq(2)
     clock(1870)
-    fifo[:]=[0xa799]
+    fifo[:]=[first_packet_word]
     irq(0x1000)
     fast_tick(1976)
     check('FIFO activity does not extend an existing sync mute',bk[0x47]==0x6143)
     log.clear()
     poll(2102)
     check('A truncated candidate times out and discards its partially drained data',
-          ('w',0x59,0xc000) in log and bk[0x3f]==0x3fa2 and bk[0x59]==0x1000)
+          ('w',0x59,0xc008) in log and bk[0x3f]==0x3fa2 and bk[0x59]==0x1008)
     mu.mem_write(S,before_fifo)
     bk[0x3f]=0x3fa2
     clock(1546)
@@ -3159,11 +3263,9 @@ if 'custom_systick_glue' in SYM:
     irq(2)
     clock(4010)
     call(0x9d60)
-    # Shift the complete 1777 payload into an earlier bit position. Drain
-    # one word per interrupt while the hardware is still receiving it.
+    # Hardware has consumed the full sync. Stream only the seven payload words.
     payload=bytes.fromhex('b027f0e4c60e52c0ddf6e71bc321')
-    shifted=(int.from_bytes(payload,'big')<<13).to_bytes(16,'big')
-    words=(0xa799,*struct.unpack('<7H',payload)) if dos_build else struct.unpack('<8H',shifted)
+    words=struct.unpack('<7H',payload)
     log.clear()
     for i,word in enumerate(words[:-1]):
         fifo.append(word)
@@ -3174,14 +3276,16 @@ if 'custom_systick_glue' in SYM:
     pending[:]=[0x3000]
     fast_tick(4108)
     check('System interrupt drains and rearms on finish while audio remains muted',
-          bk[0x47]==0x6043 and not fifo and not pending and bk[0x59]==0x1000 and
-          log.count(('r',0x5f))==8 and b'MDC:1777' not in read_mdc_log())
+          bk[0x47]==0x6043 and not fifo and not pending and bk[0x59]==0x1008 and
+          log.count(('r',0x5f))==7 and b'MDC:1777' not in read_mdc_log())
     fast_tick(4126)
     check('Mute expiry restores AF without waiting for the decoder',bk[0x47]==0x6143)
     clock(4300)
     decode_tick()
     check('The deferred decoder publishes the captured MDC:1777',
           b'MDC:1777' in read_mdc_log())
+    streaming_capture_state=rd(S,0x400)
+    streaming_payload=words
 
     # Exercise the native frequency and channel text paint hooks.
     mu.mem_write(RADIO+0xd5,struct.pack('<I',HOME))
@@ -3292,7 +3396,6 @@ if 'custom_systick_glue' in SYM:
     # An incorrect CRC protected by internally consistent parity is
     # not recoverable. Keep the existing question-mark indication.
     load_frame(bytes.fromhex('49de3f3905d3b3000c1e14f33ac0'))
-    fifo[0]=0x1a99  # keep the unexpected suffix without changing the decoder
     irq(0x2000)
     decode_tick()
     check('An unrecoverable PTT ID stays explicitly unverified',
@@ -3309,12 +3412,21 @@ if 'custom_systick_glue' in SYM:
               bk[0x24]==0x8c61 and ('w',9,0x0050) in log and ('w',9,0x101d) in log)
         call(0x96bc,9,0x006f)
         check('Stock coefficient refresh preserves both active DOS slots',bk[9]==0x101d)
+        totals=read_mdc_log()[6:10]
+        pending[:]=[0x0800]
+        fast_tick(18008)
+        clock(18009)
+        check('Both IRQ paths discard idle DOS symbols without starting a hold',
+              irq(0x0800)==0 and bk[0x47]==0x6143 and read_mdc_log()[6:10]==totals)
+        bk[0x0c]|=2
+        call(0x96bc,0x47,0x6043)
         pending[:]=[0x0800]
         fast_tick(18010)
-        check('The 1200 Hz symbol mutes in the hardware service without sync or FIFO data',
+        call(0x96bc,0x47,0x6143)
+        check('A raw carrier and 1200 Hz symbol guard audio before stock opens FM',
               bk[0x47]==0x6043 and not pending and not (poll(18011)&1))
         fast_tick(18135)
-        check('A DOS hold expires after 125 ms',bk[0x47]==0x6143)
+        check('A leading DOS hold expires after 125 ms',bk[0x47]==0x6143)
         pending[:]=[0x0800]
         bk[0x0b]=0x200
         fast_tick(18137)
@@ -3329,7 +3441,45 @@ if 'custom_systick_glue' in SYM:
               bk[0x24]==0x8c7e and bk[0x47]==0x6143 and
               ('w',9,0x006f) in log and ('w',9,0x106b) in log)
         poll(18140)
-        check('A DTMF-enabled channel falls back to the FSK path',bk[0x24]==0x8c7e and bk[0x59]==0x1000)
+        check('A DTMF-enabled channel falls back to the FSK path',bk[0x24]==0x8c7e and bk[0x59]==0x1008)
+
+        call(0x96bc,0x24,0)
+        watch(HOME,19000)
+        mu.mem_write(RX,b'\1')
+        fast_tick(19001)
+        pending[:]=[0x0800]
+        fast_tick(19501)
+        check('A DOS hit after a 500 ms lead-in still mutes immediately',bk[0x47]==0x6043)
+        fast_tick(19626)
+        check('A 500 ms lead-in still uses the normal 125 ms mute',bk[0x47]==0x6143)
+        pending[:]=[0x0800]
+        fast_tick(19801)
+        fast_tick(19926)
+        check('A DOS hit on an established carrier stays muted past 125 ms',bk[0x47]==0x6043)
+        mu.mem_write(RX,b'\0')
+        bk[0x0c]&=~2
+        fast_tick(19966)
+        check('Carrier loss alone does not reopen audio while stock still requests FM',bk[0x47]==0x6043)
+        call(0x96bc,0x47,0x6043)
+        fast_tick(19967)
+        check('Stock audio close ends the extended hold without restoring FM',bk[0x47]==0x6043)
+
+        call(0x96bc,0x47,0x6143)
+        mu.mem_write(RX,b'\1')
+        bk[0x0c]|=2
+        pending[:]=[0x0800]
+        fast_tick(19970)
+        check('The next call starts an independent leading mute',bk[0x47]==0x6043)
+        fast_tick(20095)
+        check('The next leading mute still opens for speech after 125 ms',bk[0x47]==0x6143)
+        pending[:]=[2]
+        fast_tick(20721)
+        fast_tick(20945)
+        check('An FSK fallback on the established DOS carrier also holds until 225 ms',
+              bk[0x47]==0x6043)
+        fast_tick(20946)
+        check('The 225 ms cap restores FM when stock still requests it',bk[0x47]==0x6143)
+        bk[0x0c]&=~2
     mu.mem_write(RADIO+0xd5,saved_channels)
     mu.mem_write(VL,saved_slots)
     watch(HOME,1546)
@@ -3547,10 +3697,14 @@ if 'usb_control' in SYM:
         check('USB snapshots the four newest MDC frame completions in order',
               capture[12:16]==bytes([134,0,0xe1,3]) and not requests and
               [record[2] for record in records]==list(range(last_sequence-3,last_sequence+1)))
-        check('USB preserves the sync suffix, seven payload words and frame result',
+        check('USB preserves seven payload words, early drain count and frame result',
               records[-1][:4]==(HOME,18000,last_sequence,0x2000) and
-              records[-1][4:]==(0x1a99,*struct.unpack('<7H',bytes.fromhex('49de3f3905d3b3000c1e14f33ac0')),
-                                 0x1234,5,0) and records[-2][-3:]==(0x1234,7,0))
+              records[-1][4:]==(*struct.unpack('<7H',bytes.fromhex('49de3f3905d3b3000c1e14f33ac0')),
+                                 0,0x1234,5,7) and records[-2][-3:]==(0x1234,7,7))
+        mu.mem_write(S,streaming_capture_state)
+        streaming=list(struct.iter_unpack('<IIHH8HHBB',request(4)[20:]))[-1]
+        check('USB reports sync and FIFO IRQs together with words drained before finish',
+              streaming[3:]==(0x3002,*streaming_payload,6,0x1777,7,7))
         mu.mem_write(S,saved_state)
     check('Other USB actions cannot enqueue a key',request(0x12)[21]==3 and not requests)
     check('Other RDTP traffic goes through the stock response unchanged',

@@ -168,7 +168,7 @@ FONT = os.environ.get('TEMPEST_CUSTOM_FONT', '')
 if os.environ.get('TEMPEST_CUSTOM_THEME') == '1':
     LIMIT = 0x7D87C if not FONT else 0x7C2D4
     if FONT.startswith('tahoma:'):
-        LIMIT = 0x7DBC0
+        LIMIT = 0x7DEF8
 else:
     LIMIT = 0x7C000
 assert END <= LIMIT, f'image ends at {END:#x}: D010+ must be finished by tools/vfo3/logo/build_logo.py (owns 0x74000-0x7DFFF, blocks CPS picture writes)'

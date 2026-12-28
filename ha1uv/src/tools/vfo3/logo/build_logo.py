@@ -9,7 +9,7 @@ usage: build_logo.py IN.bin OUT.bin [REV]      e.g. build_logo.py ..._D009_water
 2) The firmware now owns 0x74000-0x7DFFF, so the CPS boot-picture upload must not erase/write it:
    0x2bade (erase the 5 picture sectors) and 0x2bb34 (zero + erase + write) -> bx lr,
    0x2baba (write a picture packet) -> return 1 (= success, so CPS finishes without an error).
-3) Image may now run to 0x7E000 (0x7E000-0x7FFFF is left alone)."""
+3) Leave room after the boot logo for any optional font and audio data."""
 import argparse, sys, os, struct, hashlib, subprocess, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -99,6 +99,8 @@ patch(0x2bade, bytes.fromhex('10b5'), bytes.fromhex('7047'))                    
 patch(0x2bb34, bytes.fromhex('10b5'), bytes.fromhex('7047'))                       # bx lr
 patch(0x2baba, bytes.fromhex('10b58b18'), bytes.fromhex('01207047'))               # movs r0,#1; bx lr
 END = B + len(d)
-assert END <= 0x7E000, f'image ends at {END:#x}: must stay below 0x7E000'
+# The fixed Tahoma atlas follows the logo. Its packer checks the final image.
+limit = 0x7E328 if os.environ.get('TEMPEST_CUSTOM_FONT', '').startswith('tahoma:') else 0x7E000
+assert END <= limit, f'image ends at {END:#x}: must stay below {limit:#x}'
 open(out, 'wb').write(d)
 print(out, f'logo {len(code)} B at {ORG:#x}, ends {END:#x} ({0x76000 - END:+d} B vs 0x76000)', hashlib.sha256(d).hexdigest())

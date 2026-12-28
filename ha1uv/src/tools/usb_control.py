@@ -116,7 +116,7 @@ def report_mdc_frames(frame):
         if not hz:
             continue
         words = data[:8]
-        unit_id, result, _ = data[8:]
+        unit_id, result, payload_words = data[8:]
         if result & 1:
             outcome = f"MDC:{unit_id:04X}" + ("" if result & 2 else "?")
         elif result & 2:
@@ -127,10 +127,15 @@ def report_mdc_frames(frame):
             outcome = "no decode result"
         if result & 8:
             outcome += " (payload realigned)"
-        suffix = "matches expected pattern" if words[0] in (0x5866, 0xA799) else "differs from expected pattern"
         print(f"Frame {sequence} | {hz / 1_000_000:.5f} MHz | tick {tick} | IRQ 0x{vector:04X} | {outcome}")
-        print("  FIFO " + " ".join(f"{word:04X}" for word in words))
-        print(f"  First word {words[0]:04X} {suffix}")
+        if payload_words == 7:
+            print("  FIFO payload " + " ".join(f"{word:04X}" for word in words[:payload_words]))
+            print(f"  FSK sync IRQ {'seen' if vector & 2 else 'unseen'} | "
+                  f"words drained before finish {words[7]}/{payload_words}")
+        else:
+            print("  FIFO " + " ".join(f"{word:04X}" for word in words))
+            suffix = "matches expected pattern" if words[0] in (0x5866, 0xA799) else "differs from expected pattern"
+            print(f"  First word {words[0]:04X} {suffix}")
 
 
 def main():

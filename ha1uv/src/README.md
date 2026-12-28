@@ -65,10 +65,10 @@ as the Up and Down buttons. Use them from standby. The `mdc` action reads
 sync, mute, late detection, captured-frame, and decoded-ID counts, plus the
 latest mute timeline and its end reason. The `mdc-frames` action reads the four
 most recent frame completions in capture order. Each record includes the tuned
-frequency, finish IRQ, all eight raw FIFO words, and the decoder result. The receive service drains FIFO words as they arrive and reads the remainder
-on completion. The two expected first-word values are `5866` and `A799` for the
-two receive polarities. If the usual payload offset fails, an earlier offset
-is accepted only with a recognized PTT ID, a valid CRC, and matching parity.
+frequency, FSK IRQs observed during capture, the seven FIFO payload words, how
+many words were drained before the finish IRQ, and the decoder result. The
+BK4819 matches the last 32 bits of the MDC sync word in hardware before
+capturing the 14-byte payload. The deferred decoder tries both FIFO polarities.
 
 For a controlled test, park on a single VFO with MDC Mute enabled and receive
 several bursts with a known ID. Read the counters and frames between short
@@ -81,12 +81,18 @@ tone candidates in a 16-bit PCM WAV recording.
 Add `TEMPEST_MDC_DOS=1` to the build above and use
 `HA1UV_Tempest_MDC_DOS.bin` for the artifact name. With MDC Mute on, the
 stock receive hooks try the BK4819 single-tone detector near 1200 Hz and
-1800 Hz when the DTMF detector is idle. Either tone can start the existing
-125 ms per-frequency hold without a packet. The `mdc` command reports which
-trigger started the latest hold. Packet sync and the first FIFO word remain
-fallbacks. This build keeps ordinary PTT ID decoding and parity correction
-and omits the extended recovery searches to fit the firmware. Tone detection
-thresholds and false mutes need verification on the radio.
+1800 Hz when the DTMF detector is idle. The receive service acts on these
+tones only when the BK4819 reports hardware squelch open. This check does
+not wait for PL/DPL or the speaker to open. Either tone can start a
+per-frequency mute without a packet. The normal hold is 125 ms. A hit with FM audio already
+open and a carrier present for at least 750 ms holds for up to 225 ms so the
+stock squelch has time to close. The `mdc` command reports which trigger
+started the latest hold. Packet sync and the first FIFO word remain fallbacks.
+The 32-bit FSK sync arrives 16 bits later than the former 16-bit sync.
+The DOS tone trigger and existing hold durations are independent of that
+sync timing. The DOS build uses parity correction and skips the separate
+single-mark repair search. Tone detection and recovery rates need
+verification on the radio.
 
 ## Paused DMR receive-audio experiment
 

@@ -41,6 +41,16 @@ custom_card_paint_glue:
   mov r1, r4
   b.w custom_card_paint
 
+  .global battery_percent_glue
+  .thumb_func
+battery_percent_glue:
+  ldrb r1, [r4, #0x19]  @ stock percentage, used only to format the label
+  cmp r1, #100
+  it hi
+  movhi r1, #100
+  udiv r0, r1, r5       @ replay the stock tens calculation
+  bx lr
+
   .global custom_radio_indicator_glue
   .thumb_func
 custom_radio_indicator_glue:

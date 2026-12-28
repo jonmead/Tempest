@@ -122,9 +122,8 @@ extern void LB_SetSel(u32,int);
 
 #define NMAX 49
 #ifdef TEMPEST_CUSTOM_THEME
-#define MDC_REG_COUNT 8
+#define MDC_REG_COUNT 9
 #define MDC_FRAME_WORDS 7
-#define MDC_RX_WORDS (MDC_FRAME_WORDS+1)
 #define MDC_CAPTURE_COUNT 4
 enum { COLOR_BG, COLOR_TEXT, COLOR_DIM, COLOR_SELECTED_BG, COLOR_RX_BG, COLOR_RX_FG, COLOR_MENU_BG,
        COLOR_VFO_A_BG, COLOR_VFO_A_FG, COLOR_VFO_B_BG, COLOR_VFO_B_FG, COLOR_VFO_C_BG, COLOR_VFO_C_FG,
@@ -134,7 +133,7 @@ enum { PAGE_CUSTOM=5, PAGE_PALETTE, PAGE_SWATCHES, PAGE_LED_SWATCHES, PAGE_PALET
 enum { LOG_MDC_MUTED, LOG_MDC_NO_AUDIO, LOG_MDC_ID, LOG_MDC_CRC, LOG_MDC_ID_UNVERIFIED };
 enum { LOG_CAPACITY=8, LOG_VISIBLE=4, LOG_HEIGHT=90, MDC_HOLD_COUNT=3 };
 typedef struct { u32 tick; u16 id; u8 kind; } radio_event_t;
-typedef struct { u32 hz, started; u8 blocked; } mdc_hold_t;
+typedef struct { u32 hz, started; u8 blocked; u16 timeout; } mdc_hold_t;
 typedef struct {
   u32 ready, audio_open, sync, muted, restored;
   u16 vector, af_before, max_sample_gap, max_poll_gap;
@@ -145,9 +144,10 @@ _Static_assert(sizeof(mdc_trace_t)==32,"MDC mute USB trace layout");
 typedef struct {
   u32 hz, tick;
   u16 sequence, vector;
-  u16 fifo[MDC_RX_WORDS];
+  u16 fifo[MDC_FRAME_WORDS];
+  u16 drained_before_finish;
   u16 id;
-  u8 result, reserved;
+  u8 result, payload_words;
 } mdc_capture_t;
 _Static_assert(sizeof(mdc_capture_t)==32,"MDC frame USB record layout");
 enum { PALETTE_PRESET_ROW, PALETTE_RESET_ROW, PALETTE_FIRST_COLOR };
@@ -259,11 +259,19 @@ typedef struct {
   u16 mdc_stock_dtmf;
   u32 mdc_delivery_dtmf;
   volatile u8 mdc_frame_ready;
-  u16 mdc_capture_sequence;
+  u16 mdc_capture_sequence, mdc_frame_irqs;
   mdc_capture_t mdc_captures[MDC_CAPTURE_COUNT];
-  u16 mdc_fifo[MDC_RX_WORDS];
+  u16 mdc_fifo[MDC_FRAME_WORDS];
 #ifdef TEMPEST_MDC_DOS
   u8 mdc_dos;
+#endif
+  u8 lcars_flash;
+#ifdef TEMPEST_TAHOMA
+  u32 lcars_tx_dialog;
+#endif
+#ifdef TEMPEST_MDC_DOS
+  u32 mdc_carrier_since;
+  u16 mdc_tail_ticks, mdc_established_ticks;
 #endif
 #endif
 } st_t;
@@ -271,9 +279,9 @@ typedef struct {
 /* Distinguish the larger Custom state even if the bootloader left the old RAM intact. */
 #ifdef TEMPEST_CUSTOM_THEME
 #ifdef TEMPEST_MDC_DOS
-#define SMAGIC 0x50430025u
+#define SMAGIC 0x5043002cu
 #else
-#define SMAGIC 0x50430024u
+#define SMAGIC 0x5043002du
 #endif
 #else
 #define SMAGIC 0x50430003u
@@ -528,7 +536,11 @@ void lcars_pwm_start(u32 timer, u32 channel, u32 hz){
 }
 
 void lcars_pwm_sample(volatile keypad_pwm_t *pwm){
+#ifdef TEMPEST_TAHOMA
+  const u8 *samples=(const u8*)0x6dae4u;  /* Freed by the fixed Tahoma ASCII face. */
+#else
   const u8 *samples=(const u8*)0x7fdb4u;
+#endif
   /* The stock compare ISR runs at 100 kHz. Start the 8 kHz clip
      after 15 ms for speaker settling, then hold neutral duty to stop. */
   u32 position=pwm->position;
@@ -1081,7 +1093,8 @@ enum {
   MDC_SYNC = 1u<<1, MDC_FIFO = 1u<<12, MDC_FINISHED = 1u<<13,
   MDC_IRQS = MDC_SYNC|MDC_FIFO|MDC_FINISHED,
   MDC_STOCK_DTMF = 0x0800, MDC_IRQ_HANDLED = 0x10000,
-  MDC_RX = 0x1000, MDC_SYNC_STATUS = 0xc0,
+  MDC_SYNC_32 = 1u<<3, MDC_RX = 0x1000|MDC_SYNC_32, MDC_SYNC_STATUS = 0xc0,
+  MDC_CARRIER = 1u<<1,  /* BK4819 REG_0C hardware squelch result */
   MDC_SEEN_IRQ=1, MDC_SEEN_RX=2, MDC_SEEN_POLL=4, MDC_SEEN_SYNC=8,
   MDC_FROM_LATCH=1, MDC_FROM_IRQ, MDC_FROM_COALESCED, MDC_FROM_FIFO=5,
   MDC_FROM_DOS=6,
@@ -1092,11 +1105,12 @@ enum {
 
 enum { MDC_END_DEADLINE=1, MDC_END_RX_EXIT, MDC_END_REPLACED=7, MDC_END_TONE=5, MDC_END_CONFIG=6 };
 
-/* Gate audio at the 16-bit sync prefix. The programmed 16-byte RX
-   block contains the two sync suffix bytes followed by the 14-byte frame. */
+/* Match the last four on-air sync bytes as in OneOfEleven's BK4819 driver.
+   The seven FIFO words then contain the payload only. */
 static const struct { u16 value; u8 reg; } MDC_REGS[MDC_REG_COUNT] = {
   {MDC_RX,0x59}, {0x00e0,0x70}, {0x3065,0x72}, {0x3f03,0x58},
-  {0x7240,0x5a}, {0x5625,0x5c}, {0x0201,0x5e}, {0x0f00,0x5d}
+  {0x7240,0x5a}, {0x99a7,0x5b}, {0x5625,0x5c}, {0x0201,0x5e},
+  {(2*MDC_FRAME_WORDS-1)<<8,0x5d}
 };
 
 static int mdc_enabled(void){
@@ -1119,6 +1133,7 @@ extern void mdc_bk_write_raw(u32 reg,u32 value);
 
 #ifdef TEMPEST_MDC_DOS
 enum { MDC_DOS_MODE = 0x8c61 };
+enum { MDC_TRAILING_MS = 225 };
 
 static void mdc_dos_set(int on){
   S->mdc_dos=(u8)on;
@@ -1140,7 +1155,8 @@ static u32 mdc_owned_irqs(void){
 
 static void mdc_rearm(void){
   S->mdc_frame_pending=0;
-  bk_write(0x59,0xc000);    /* Clear both FSK FIFOs before enabling RX. */
+  S->mdc_frame_irqs=0;
+  bk_write(0x59,0xc000|MDC_SYNC_32);    /* Clear both FSK FIFOs before enabling RX. */
   bk_write(0x59,MDC_RX);
   S->mdc_fifo_words=0;
 }
@@ -1206,7 +1222,15 @@ __attribute__((minsize,noinline)) static void mdc_end_holds(u8 reason){
   u32 now=RTOS_TICKS;
   for (mdc_hold_t *hold=S->mdc_holds;hold<S->mdc_holds+MDC_HOLD_COUNT;hold++){
     if (!hold->hz) continue;
-    if (reason==MDC_END_DEADLINE && now-hold->started<S->mdc_timeout_ticks) continue;
+    if (reason==MDC_END_DEADLINE && now-hold->started<hold->timeout){
+#ifdef TEMPEST_MDC_DOS
+      /* End an extended hold early only after stock has shut the audio gate. */
+      if (now-hold->started<S->mdc_timeout_ticks || hold!=S->mdc_active ||
+          (S->mdc_af&MDC_AF_MODE)==MDC_AF_FM || (RXDRV[0]&1)) continue;
+#else
+      continue;
+#endif
+    }
     mdc_finish(hold,reason);
   }
 }
@@ -1220,7 +1244,14 @@ static void mdc_begin(u8 source){
   }
   if (slot->hz) mdc_finish(slot,MDC_END_REPLACED);
   mdc_sync(source);
-  *slot=(mdc_hold_t){S->home,S->mdc_trace.sync,0};
+  u16 timeout=S->mdc_timeout_ticks;
+#ifdef TEMPEST_MDC_DOS
+  /* An established carrier with FM audio open suggests an end-of-call burst. */
+  if (S->mdc_dos && S->mdc_carrier_since && (RXDRV[0]&1) &&
+      S->mdc_trace.sync-S->mdc_carrier_since>=S->mdc_established_ticks &&
+      (S->mdc_trace.af_before&MDC_AF_MODE)==MDC_AF_FM) timeout=S->mdc_tail_ticks;
+#endif
+  *slot=(mdc_hold_t){.hz=S->home,.started=S->mdc_trace.sync,.timeout=timeout};
   S->mdc_latest=slot;
   mdc_gate(slot,S->mdc_trace.af_before);
   S->mdc_log_dirty=1;
@@ -1305,6 +1336,9 @@ static int mdc_configured(void){
 }
 
 static void mdc_mark_awake(void){
+#ifdef TEMPEST_MDC_DOS
+  S->mdc_carrier_since=0;
+#endif
   S->mdc_awake_now=1;
   if (!S->mdc_active){
     S->mdc_latch=S->mdc_audio_open=0;
@@ -1348,6 +1382,10 @@ __attribute__((minsize,noinline)) static void mdc_arm(void){
   u32 hz=pd_hz();
   S->mdc_timeout_ticks=(u16)((hz*MDC_TIMEOUT_MS+999)/1000);
   S->mdc_probe_ticks=(u16)((hz*MDC_PROBE_MS+999)/1000);
+#ifdef TEMPEST_MDC_DOS
+  S->mdc_tail_ticks=(u16)((hz*MDC_TRAILING_MS+999)/1000);
+  S->mdc_established_ticks=(u16)((hz*3+3)/4);  /* 750 ms, rounded up to a scheduler tick */
+#endif
   mdc_mark_awake();
   S->mdc_setup=mdc_configured()? 1 : 2;
   S->mdc_log_dirty=1;
@@ -1402,6 +1440,12 @@ __attribute__((minsize,noinline)) static void mdc_fast_poll(void){
   if (S->magic!=SMAGIC || S->mdc_pause) return;
   if (S->mdc_latest) mdc_end_holds(MDC_END_DEADLINE);
   if (!S->mdc_awake_now) return;
+#ifdef TEMPEST_MDC_DOS
+  if (S->mdc_dos){
+    if (!(RXDRV[0]&1)) S->mdc_carrier_since=0;
+    else if (!S->mdc_carrier_since) S->mdc_carrier_since=RTOS_TICKS;
+  }
+#endif
   u32 gap=RTOS_TICKS-S->mdc_last_sample;
   mdc_gap(&S->mdc_last_sample,&S->mdc_trace.max_sample_gap);
   u32 status=bk_read(0x0b);
@@ -1453,19 +1497,18 @@ __attribute__((minsize)) u32 mdc_poll(const u8 *radio){
 }
 
 enum {
-  MDC_PTT_ID=1, MDC_CRC_OK=2, MDC_DECODED=4, MDC_REALIGNED=8,
+  MDC_PTT_ID=1, MDC_CRC_OK=2, MDC_DECODED=4,
   MDC_INFO_BYTES=7, MDC_BITS=16*MDC_FRAME_WORDS
 };
 
 static u32 mdc_wire_index(u32 bit){ return (bit%16)*MDC_FRAME_WORDS+bit/16; }
 
-static void mdc_unpack(const u16 *frame,u32 invert,u32 offset,u8 *fields){
+static void mdc_unpack(const u16 *frame,u32 invert,u8 *fields){
   for (u32 i=0;i<2*MDC_INFO_BYTES;i++) fields[i]=0;
   u32 bit=1;
   for (u32 i=0;i<MDC_BITS;i++){
-    u32 raw=i+offset;
-    u32 word=frame[raw/16]^invert;
-    bit^=(word>>((raw&8)|(7-raw%8)))&1u;
+    u32 word=frame[i/16]^invert;
+    bit^=(word>>((i&8)|(7-i%8)))&1u;
     u32 j=mdc_wire_index(i);
     fields[j/8]|=(u8)(bit<<(j%8));
   }
@@ -1482,8 +1525,7 @@ static int mdc_crc_ok(const u8 *fields){
 
 static u8 mdc_ptt(const u8 *fields,u16 *id){
   *id=(u16)(fields[2]<<8|fields[3]);
-  if ((fields[0]==1 && (fields[1]==0 || fields[1]==0x80)) ||
-      (fields[0]==0 && fields[1]==0x80)) return MDC_PTT_ID;
+  if (fields[1]==0x80 ? fields[0]<=1 : fields[1]==0 && fields[0]==1) return MDC_PTT_ID;
   return 0;
 }
 
@@ -1535,7 +1577,7 @@ static u8 mdc_decode_frame(const u16 *frame,u16 *id){
   u8 provisional=0;
   for (u32 polarity=0;polarity<2;polarity++){
     u16 candidate;
-    mdc_unpack(frame,polarity? 0xffffu : 0,0,fields[polarity]);
+    mdc_unpack(frame,polarity? 0xffffu : 0,fields[polarity]);
     u8 result=mdc_ptt(fields[polarity],&candidate);
     if (mdc_crc_ok(fields[polarity])){
       *id=candidate;
@@ -1557,40 +1599,21 @@ static u8 mdc_decode_frame(const u16 *frame,u16 *id){
   return provisional;
 }
 
-/* The first FIFO word normally holds the sync suffix. A shifted capture
-   can still contain the complete payload, including its CRC and parity. */
-__attribute__((minsize)) static u8 mdc_decode_fifo(const u16 *fifo,u16 *id){
-  u8 result=mdc_decode_frame(fifo+1,id);
-#ifndef TEMPEST_MDC_DOS
-  if (result&MDC_CRC_OK) return result;
-  for (u32 offset=0;offset<16;offset++){
-    for (u32 polarity=0;polarity<2;polarity++){
-      u16 candidate;
-      u8 data[2*MDC_INFO_BYTES];
-      mdc_unpack(fifo,polarity? 0xffffu : 0,offset,data);
-      if (mdc_ptt(data,&candidate) && mdc_crc_ok(data) && mdc_parity_ok(data)){
-        *id=candidate;
-        return MDC_PTT_ID|MDC_CRC_OK|MDC_REALIGNED;
-      }
-    }
-  }
-#endif
-  return result;
-}
-
 /* The newest captured frame takes priority if the radio task falls behind.
    Always drain and rearm in the receiver service, even with a pending decode. */
-static void mdc_receive_frame(u16 vector){
+static void mdc_receive_frame(void){
   mdc_capture_t *capture=&S->mdc_captures[S->mdc_capture_sequence%MDC_CAPTURE_COUNT];
   capture->sequence=++S->mdc_capture_sequence;
   capture->tick=RTOS_TICKS;
   capture->hz=S->home;
-  capture->vector=vector;
+  capture->vector=S->mdc_frame_irqs;
+  capture->drained_before_finish=S->mdc_fifo_words;
   capture->result=0;
   capture->id=0;
+  capture->payload_words=MDC_FRAME_WORDS;
   u32 i=0;
   for (;i<S->mdc_fifo_words;i++) capture->fifo[i]=S->mdc_fifo[i];
-  for (;i<MDC_RX_WORDS;i++) capture->fifo[i]=(u16)bk_read(0x5f);
+  for (;i<MDC_FRAME_WORDS;i++) capture->fifo[i]=(u16)bk_read(0x5f);
   S->mdc_frame_ready=1;
   mdc_rearm();
   if (S->mdc_frames<255) S->mdc_frames++;
@@ -1599,16 +1622,16 @@ static void mdc_receive_frame(u16 vector){
 
 __attribute__((minsize,noinline)) static void mdc_decode_pending(void){
   if (!S->mdc_frame_ready) return;
-  u16 frame[MDC_RX_WORDS];
+  u16 frame[MDC_FRAME_WORDS];
   S->mdc_pause++;
   u16 sequence=S->mdc_capture_sequence;
   mdc_capture_t *capture=&S->mdc_captures[(sequence-1u)%MDC_CAPTURE_COUNT];
   u32 hz=capture->hz;
-  for (u32 i=0;i<MDC_RX_WORDS;i++) frame[i]=capture->fifo[i];
+  for (u32 i=0;i<MDC_FRAME_WORDS;i++) frame[i]=capture->fifo[i];
   S->mdc_frame_ready=0;
   S->mdc_pause--;
   u16 id=0;
-  u8 result=mdc_decode_fifo(frame,&id);
+  u8 result=mdc_decode_frame(frame,&id);
   S->mdc_pause++;
   if (capture->sequence==sequence){
     capture->id=result&MDC_PTT_ID? id : 0;
@@ -1630,19 +1653,20 @@ __attribute__((minsize,noinline)) static void mdc_decode_pending(void){
 
 __attribute__((minsize,noinline)) static void mdc_handle_flags(u32 flags){
   S->mdc_observed|=MDC_SEEN_IRQ;
+  S->mdc_frame_irqs|=(u16)(flags&MDC_IRQS);
   if ((flags&MDC_SYNC) && !S->mdc_active && !S->mdc_latch){
     int coalesced=flags&MDC_FINISHED;
     mdc_begin(coalesced? MDC_FROM_COALESCED : MDC_FROM_IRQ);
     if (coalesced && S->mdc_late<255) S->mdc_late++;
   }
-  if ((flags&(MDC_FIFO|MDC_FINISHED))==MDC_FIFO && S->mdc_fifo_words<MDC_RX_WORDS){
+  if ((flags&(MDC_FIFO|MDC_FINISHED))==MDC_FIFO && S->mdc_fifo_words<MDC_FRAME_WORDS){
     /* The threshold is one word. Gate before draining the first word. */
     if (!S->mdc_fifo_words && !S->mdc_frame_pending && !S->mdc_active)
       mdc_begin(MDC_FROM_FIFO);
     S->mdc_fifo[S->mdc_fifo_words++]=(u16)bk_read(0x5f);
   }
   S->mdc_trace.vector|=(u16)flags;
-  if (flags&MDC_FINISHED) mdc_receive_frame((u16)flags);
+  if (flags&MDC_FINISHED) mdc_receive_frame();
 }
 
 static u32 mdc_handle_irq(u32 flags){
@@ -1650,7 +1674,8 @@ static u32 mdc_handle_irq(u32 flags){
   if (!handled) return flags;
 #ifdef TEMPEST_MDC_DOS
   if (S->mdc_dos && (flags&MDC_STOCK_DTMF)){
-    if (S->mdc_awake_now && !S->mdc_active){
+    /* Qualify the tone before stock tone squelch can open the speaker. */
+    if (S->mdc_awake_now && !S->mdc_active && (bk_read(0x0c)&MDC_CARRIER)){
       u32 code=(bk_read(0x0b)>>8)&15u;
       if (code<2){
         mdc_begin((u8)(MDC_FROM_DOS+code));
@@ -2247,12 +2272,12 @@ static void fill(u32 c,int x0,int y0,int x1,int y1){ if(x1<x0||y1<y0)return; GUI
 #define LCARS_DETAILED 0
 #endif
 #define LCARS_BLACK 0xFD000000u
-typedef struct { u32 band[3], ink[3], accent, meter, text, red, track, dim; } lcars_palette_t;
+typedef struct { u32 band[3], ink[3], accent, meter, text, red, dim; } lcars_palette_t;
 static const lcars_palette_t LCARS_COLORS[]={
   {{0xFDFF9A67u,0xFDCE9AFFu,0xFD8C9AFFu},{0xFDFFD0B9u,0xFDECD3FFu,0xFDCCD4FFu},
-   0xFDFF9700u,0xFDFFCA5Au,0xFDFFF3D6u,0xFDEF594Du,0xFD8C88ADu,0xFD32263Cu},
+   0xFDFF9700u,0xFDFFCA5Au,0xFDFFF3D6u,0xFDEF594Du,0xFD32263Cu},
   {{0xFDC0D7ECu,0xFD89A8C7u,0xFD68D6F0u},{0xFDE7F1FBu,0xFDC9DCEDu,0xFDBEF1FCu},
-   0xFDFFAD7Au,0xFD69D9F5u,0xFDEBF5FFu,0xFDEE6250u,0xFD8CA5BDu,0xFD233849u}
+   0xFDFFAD7Au,0xFD69D9F5u,0xFDEBF5FFu,0xFDEE6250u,0xFD233849u}
 };
 #define LCARS_PALETTE (LCARS_COLORS[lcars_titan()])
 #define LCARS_BAND (LCARS_PALETTE.band)
@@ -2263,7 +2288,7 @@ static const lcars_palette_t LCARS_COLORS[]={
 #define LCARS_CORAL (LCARS_PALETTE.red)
 #define LCARS_GOLD (LCARS_PALETTE.meter)
 #define LCARS_CREAM (LCARS_PALETTE.text)
-enum { LCARS_STRIP_HEIGHT=6, LCARS_INSET=20, LCARS_RAIL_RX=2,
+enum { LCARS_VFO_GAP=4, LCARS_INSET=20, LCARS_RAIL_RX=2,
        LCARS_RAIL_TX=4, LCARS_RX_HALF_TICKS=16 };
 
 /* Blend just the geometry edges against the black canvas. Text keeps its
@@ -2746,18 +2771,51 @@ static void vfo_card(u32 bg){
 }
 
 #ifdef TEMPEST_CUSTOM_THEME
-static const u8 LCARS_DIVIDER[][2]={{5,43},{46,95},{98,125},{128,154}};
-static void lcars_draw_divider(void){
+static const u8 LCARS_DIVIDER[][2]={{5,35},{38,63},{66,77},{80,86}};
+
+/* Mirror the LCARS elbow. The horizontal leg shares the status strip's bottom rows. */
+static void lcars_battery_sweep(u32 color){
+  static const u8 rows[][2]={
+    {111,154},{111,154},{111,154},{111,154},{110,154},{110,153},
+    {108,153},{106,152},{103,151},{89,150},{89,148},{89,145}
+  };
+  u32 edge=lcars_edge(color,128);
+  fill(color,111,1,154,3);
+  for (int y=4;y<16;y++){
+    const u8 *row=rows[y-4];
+    int left=row[0],right=row[1];
+    if (left!=111 && left!=89) fill(edge,left-1,y,left-1,y);
+    fill(color,left,y,right,y);
+    if (right<154) fill(edge,right+1,y,right+1,y);
+  }
+}
+
+__attribute__((noinline)) static void lcars_invalidate(int left,int top,int right,int bottom){
+  const rect_t rect={left,top,right,bottom};
+  FN(0x49840,void(*)(u32,const rect_t*))(S->status_window,&rect);
+}
+
+static void lcars_draw_bands(void){
   const u32 colors[]={LCARS_LAVENDER,LCARS_BLUE,LCARS_AMBER,LCARS_CORAL};
-  fill(TRAW(th_map(C_BG,1)),0,0,159,LCARS_STRIP_HEIGHT-1);
   for (unsigned i=0;i<4;i++)
-    fill(colors[i],LCARS_DIVIDER[i][0],3,LCARS_DIVIDER[i][1],5);
+    fill(S->lcars_flash==i+1? 0xFDFFFFFFu : colors[i],
+         LCARS_DIVIDER[i][0],13,LCARS_DIVIDER[i][1],15);
 }
 
 __attribute__((noinline)) static void lcars_status_tick(int refresh_meter){
-  if (!LCARS_DETAILED || !refresh_meter || !lcars_active() || !S->status_window) return;
-  const rect_t meter={3,0,33,15};
-  FN(0x49840,void(*)(u32,const rect_t*))(S->status_window,&meter);
+  if (!LCARS_DETAILED || !S->status_window || !lcars_active()) return;
+  if (refresh_meter) lcars_invalidate(3,0,33,12);
+  const u8 *radio=radio_ptr();
+  if (!radio || !(radio[8]&0x80)) return;
+  unsigned next=0;
+  if (S->hw_meter && S->scope_off && radio[0xc]==2 && !radio[0xd] && !S->rx){
+    unsigned second=RTOS_TICKS/1000u;
+    if (second&1u) next=((second>>1)&3u)+1;
+  }
+  if (S->lcars_flash!=next){
+    S->lcars_flash=(u8)next;
+    lcars_invalidate(5,13,86,15);
+  }
 }
 #endif
 
@@ -2765,7 +2823,7 @@ __attribute__((minsize)) static void draw_meter(int w){
 #ifdef TEMPEST_CUSTOM_THEME
   if (LCARS_DETAILED && lcars_active() && !S->hw_wf){
     if (!S->scope_off && custom_meter_hidden()) return;
-    lcars_draw_divider();
+    fill(TRAW(th_map(C_BG,1)),0,0,159,LCARS_VFO_GAP-1);
     return;
   }
 #endif
@@ -2918,32 +2976,27 @@ static void lcars_top(void){
   if (!radio) return;
   unsigned pct=radio[0x19];   /* the factory percentage shown by the status text widget */
   if (pct>100) pct=100;
-  unsigned charge=pct>60? 0xFD65E690u : pct>=30? 0xFDFFCA5Au : 0xFDF17266u;
-  static const u8 inset[]={3,2,1,0,0,0,0,0,0,1,2,3};
-  int end=126+(33*(int)pct+50)/100-1;
-  for (int row=0;row<12;row++){
-    int left=126+inset[row], right=158-inset[row];
-    fill(LCARS_PALETTE.track,left,3+row,right,3+row);
-    fill(charge,left,3+row,end<right? end : right,3+row);
-  }
+  u32 charge=pct>60? 0xFD81DC9Du : pct>=30? 0xFDFFCA5Au : 0xFDF17266u;
+  lcars_battery_sweep(charge);
+  lcars_draw_bands();
   if (radio[8]&0x11u){
     static const u8 bolt[]={0x24,0x13,0x13,0x06,0x23,0x22,0x12,0x11};
     for (int row=0;row<8;row++)
-      fill(LCARS_BLACK,128+(bolt[row]>>4),5+row,127+(bolt[row]>>4)+(bolt[row]&15),5+row);
+      fill(LCARS_BLACK,115+(bolt[row]>>4),3+row,114+(bolt[row]>>4)+(bolt[row]&15),3+row);
   }
   char label[8], *end_label=utoa_(pct,label);
   *end_label++='%'; *end_label=0;
   GUI_SetFont(FONT8); GUI_SetTextMode(2); GUI_SetColor(LCARS_BLACK);
-  text(label,133,5,157,12,1);
+  text(label,124,3,149,10,1);
 
   if (S->hdlg && S->rx && !S->txon && !custom_meter_hidden() && !S->hw_activity){
     u32 want=want_freq();
     s32 t=want && S->home!=want? S->other_t : S->meter_t;
     sname_t(t,label);
     GUI_SetColor(LCARS_GOLD);
-    text(label,3,1,33,10,2);
+    text(label,3,0,33,8,2);
     int level=dbm_x(t/10,8);
-    for (int i=0;i<8;i++) fill(i<level? LCARS_GOLD : LCARS_PALETTE.dim,3+4*i,13,5+4*i,15);
+    for (int i=0;i<8;i++) fill(i<level? LCARS_GOLD : LCARS_PALETTE.dim,3+4*i,9,5+4*i,11);
   }
 }
 #endif
@@ -3023,7 +3076,7 @@ void dlg_hook(wmmsg_t *m){
   int meter_height=16;
 #ifdef TEMPEST_CUSTOM_THEME
   S->mdc_card_slot=0;
-  if (lcars_home_chrome()) meter_height=LCARS_STRIP_HEIGHT;
+  if (lcars_home_chrome()) meter_height=LCARS_VFO_GAP;
 #endif
   if (lay==1){
     S->hw_meter=WM_CreateChild(0,0,160,meter_height,m->hWin,3,(void*)cb_win,0);  /* SHOW|HASTRANS */
@@ -3145,6 +3198,38 @@ void lcars_shutdown_close(void){
   } else stock_shutdown_close();
 }
 
+#ifdef TEMPEST_TAHOMA
+/* Draw over the factory toast as its child. The stock timer still deletes
+   the parent, and the stock TX decision stays at the original call site. */
+static void lcars_tx_dialog_cb(wmmsg_t *m){
+  if (m->MsgId==0x0f){
+    fill(LCARS_BLACK,0,0,139,93);
+    lcars_rail(LCARS_CORAL,5,6,134,87,0);
+    lcars_badge(LCARS_CORAL,25,16,28,"TX");
+    GUI_SetFont(FONT16); GUI_SetColor(LCARS_CREAM);
+    text("Not permitted",25,39,134,61,0);
+  } else {
+    if (m->MsgId==0x0b) S->lcars_tx_dialog=0;
+    WM_DefaultProc(m);
+  }
+}
+
+void lcars_tx_denied_open(u32 target,u32 delay,const char *title,const char *body){
+  stock_shutdown_open(target,delay,title,body);
+  u32 toast=*(volatile u32*)0x1fff9a28u;
+  if (toast && lcars_active() && !S->lcars_tx_dialog)
+    S->lcars_tx_dialog=WM_CreateChild(0,0,140,94,toast,2,(void*)lcars_tx_dialog_cb,0);
+}
+
+void lcars_toast_cb(wmmsg_t *m){
+  /* A different toast can replace this message before the stock timer ends. */
+  if (m->MsgId==0x409 && S->lcars_tx_dialog &&
+      rd32((const u8*)0x20016462u)!=0x69207854u)  /* Stock body no longer starts with "Tx i". */
+    WM_DeleteWin(S->lcars_tx_dialog);
+  FN(0x1adf0,void(*)(wmmsg_t*))(m);
+}
+#endif
+
 static int activity_wanted(void){
   return custom_active() && (S->custom_display&DISPLAY_TAKEOVER) && S->hdlg &&
          (S->rx || S->txon) && (!lcars_active() || S->layout==1 || (LCARS_DETAILED && !S->txon));
@@ -3184,8 +3269,7 @@ static void activity_cb(wmmsg_t *m){
         u32 accent=LCARS_BAND[v];
         u32 ink=LCARS_PALETTE.ink[v];
         fill(TRAW(th_map(C_BG,1)),0,0,159,111);
-        lcars_draw_divider();
-        lcars_rail(accent,5,10,153,104,tx? LCARS_RAIL_TX : LCARS_RAIL_RX);
+        lcars_rail(accent,5,LCARS_VFO_GAP,153,104,tx? LCARS_RAIL_TX : LCARS_RAIL_RX);
         lcars_badge(tx? LCARS_CORAL : LCARS_AMBER,26,11,30,tx? "TX" : "RX");
         if (!tx && tone_label(tone)) lcars_badge(LCARS_LAVENDER,99,11,55,tone);
         const rect_t headline={24,29,153,53};
@@ -3565,10 +3649,10 @@ __attribute__((minsize)) static const u8 *sk_hide_tpl(const u8 *tpl,int n){
 #ifdef TEMPEST_CUSTOM_THEME
 enum { VFO_CARD_MARGIN=5, VFO_CARD_GAP=3, VFO_CARD_SHADOW=2, VFO_CARD_PAD_Y=1,
        VFO_CARD_WIDTH=160-2*VFO_CARD_MARGIN-VFO_CARD_SHADOW };
-static void lcars_home_layout(int count){
+static void lcars_home_layout(int count,int minimal){
   /* LCD y coordinates translated to the main client's origin at y=16. */
-  static const u8 top[3][3]={{11,0,0},{11,57,0},{10,43,76}};
-  static const u8 last[3][3]={{104,0,0},{52,104,0},{38,71,104}};
+  static const u8 top[3][3]={{LCARS_VFO_GAP,0,0},{LCARS_VFO_GAP,56,0},{LCARS_VFO_GAP,39,74}};
+  static const u8 last[3][3]={{104,0,0},{51,104,0},{34,69,104}};
   static const u8 single[12][4]={
     {160,0,1,1},{26,70,105,20},{26,12,24,13},{53,12,39,13},{26,29,128,41},
     {94,12,10,10},{105,12,10,10},{116,12,10,10},{160,0,1,1},
@@ -3580,6 +3664,14 @@ static void lcars_home_layout(int count){
     card[0]=5; card[1]=y; card[2]=149; card[3]=bottom-y+1;
     for (int k=1;k<13;k++){
       s16 *r=card+14*k;
+      if (minimal){
+        r[0]=160;
+        if (k==5){
+          if (count==1) r[3]=48;
+          r[0]=25; r[1]=(s16)(y+(card[3]-r[3])/2); r[2]=127;
+        }
+        continue;
+      }
       if (count==1){
         for (int j=0;j<4;j++) r[j]=single[k-1][j];
         continue;
@@ -3607,8 +3699,8 @@ static const u8 *custom_vfo_cards(const u8 *tpl,int n){
   if (tpl!=SKRAM) for (int i=0;i<n*28;i++) SKRAM[i]=tpl[i];
   if (cards || lcars) *(s16*)(SKRAM+28+10)=160;   /* use the parent canvas in place of the stock frame */
   if (lcars_home_chrome()){
-    if (!minimal){ lcars_home_layout(count); return SKRAM; }
-    compact=0;   /* the LCARS divider keeps its own strip even with the S-meter off */
+    lcars_home_layout(count,minimal);
+    return SKRAM;
   }
   for (int c=0;c<count;c++){
     s16 *card=(s16*)(SKRAM+(2+13*c)*28+10);

@@ -104,6 +104,11 @@ if 'scan_flush_lcd' in SYM:
     put(0xf1b0, asm('bl #0xceb2', 0xf1b0), asm(f'bl #{SYM["scan_flush_lcd"]}', 0xf1b0))
 if 'lcars_main_menu' in SYM:
     put(0x1571c, struct.pack('<I', 0x1530d), struct.pack('<I', SYM['lcars_main_menu']|1))
+if 'lcars_tx_denied_open' in SYM:
+    # Both stock TX-denial paths use the same timed toast.
+    for addr in (0x371b6, 0x3a4c2):
+        put(addr, asm('bl #0x1af36', addr), asm(f'bl #{SYM["lcars_tx_denied_open"]}', addr))
+    put(0x1b01c, struct.pack('<I', 0x1adf1), struct.pack('<I', SYM['lcars_toast_cb']|1))
 if 'usb_control' in SYM:
     put(0x30a38, asm('bl #0x303fc', 0x30a38), asm(f'bl #{SYM["usb_control"]}', 0x30a38))
 if 'lcars_keypress' in SYM:
@@ -128,6 +133,8 @@ if 'custom_systick_glue' in SYM:
         put(addr, asm('ldrh.w r0, [r9, #0xe]', addr),
             asm(f'bl #{SYM["custom_scan_hold_glue"]}', addr))
     put(0x1c1d0, struct.pack('<I', 0x1beab), struct.pack('<I', SYM['custom_status_cb']|1))
+    put(0x1be6a, bytes.fromhex('617eb1fbf5f0'),  # stock load and division
+        asm(f'bl #{SYM["battery_percent_glue"]}; nop', 0x1be6a))
     put(0x45208, asm('bl #0x52a24', 0x45208), asm(f'bl #{SYM["custom_status_button"]}', 0x45208))
     put(0x46a20, asm('bl #0x52b38', 0x46a20), asm(f'bl #{SYM["custom_listview_paint"]}', 0x46a20))
     put(0x44be6, asm('mov r0, r5; blx r4', 0x44be6), asm(f'bl #{SYM["custom_card_paint_glue"]}', 0x44be6))
@@ -212,7 +219,7 @@ if 'custom_systick_glue' in SYM:
     font = os.environ.get('TEMPEST_CUSTOM_FONT', '')
     limit = 0x7D820 if not font else 0x7C278
     if font.startswith('tahoma:'):
-        limit = 0x7DB64
+        limit = 0x7DEA0
 else:
     limit = 0x7C000
 assert BASE+len(d)<=limit, f'add-on ends at {BASE+len(d):#x}; keep room for the boot logo and font banks'
